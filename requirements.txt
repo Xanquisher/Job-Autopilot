@@ -1,0 +1,12 @@
+# Collector (VPS) and local apply lanes
+python-jobspy
+playwright
+pyyaml
+python-dotenv
+openpyxl
+requests
+paramiko
+google-auth-oauthlib
+pydantic
+# Legacy lane (tools/apply_agent/apply_agent.py) only:
+# browser-use

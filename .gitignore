@@ -1,0 +1,24 @@
+# secrets and personal data: never commit
+.env
+*.env
+credentials.json
+token.json
+passwords.csv
+accounts.json
+accounts_done.json
+tools/jobs_v2/applicant_profile.yaml
+tools/jobs_v2/applicant_facts.md
+tools/jobs_v2/candidate_summary.md
+tools/jobs_v2/data/
+*.key
+*.pem
+resumes/
+files/
+# runtime
+.tmp/
+logs/
+queue/
+*_profile/
+__pycache__/
+*.pyc
+*.db

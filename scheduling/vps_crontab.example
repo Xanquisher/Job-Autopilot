@@ -1,0 +1,5 @@
+# VPS crontab for the collector (adapt paths). flock stops overlapping runs. Times are server time (UTC).
+7  * * * *  cd ~/job_v2 && flock -n .tmp/v2.lock venv/bin/python tools/jobs_v2/run.py          >> logs/run.log 2>&1
+37 * * * *  cd ~/job_v2 && venv/bin/python tools/jobs_v2/email_reader.py                         >> logs/email.log 2>&1
+25 * * * *  cd ~/job_v2 && venv/bin/python tools/jobs_v2/tailor.py                              >> logs/tailor.log 2>&1
+15 2 * * *  cd ~/job_v2 && venv/bin/python tools/jobs_v2/health.py                              >> logs/health.log 2>&1

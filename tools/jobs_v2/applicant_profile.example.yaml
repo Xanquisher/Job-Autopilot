@@ -1,0 +1,103 @@
+# Applicant profile: the ONLY source the auto-apply agent uses for factual and legal answers.
+# Copy this file to applicant_profile.yaml (gitignored) and fill it in. EVERY value must be true.
+# Leave a value as TODO if unsure: the agent then stops on that question and flags it for you instead of guessing.
+# Answers you give later are appended under learned_answers automatically.
+#
+# Never put passwords, SSN or date of birth here. Those live in .env only (APPLY_ACCOUNT_PASSWORD, APPLICANT_SSN, ...).
+# Examples of values: authorized_to_work_in_us: "Yes" | require_sponsorship_now: "No" | years_per_skill_default: "2"
+# education_history / certifications are lists of {school, degree, start, end} / {name, year} mappings.
+
+identity:
+  legal_first_name: TODO
+  legal_middle_name: TODO
+  legal_last_name: TODO
+  preferred_name: TODO
+  email: TODO
+  phone: TODO
+  address_line1: TODO
+  city: TODO
+  state: TODO
+  state_full: TODO   # full state name for forms that want it, e.g. Texas
+  zip: TODO
+  country: TODO
+  linkedin: TODO
+  github: TODO
+  website: TODO
+work_authorization:
+  authorized_to_work_in_us: TODO
+  current_status: TODO
+  require_sponsorship_now: TODO
+  require_sponsorship_future: TODO
+  sponsorship_explanation: TODO
+  us_citizen: TODO
+  permanent_resident: TODO
+  security_clearance_held: TODO
+  can_obtain_clearance: TODO
+  export_control_us_person: TODO
+experience_and_education:
+  years_networking_experience: TODO
+  years_per_skill_default: TODO
+  highest_degree: TODO
+  highest_degree_level: TODO
+  education_start_mmyyyy: TODO   # e.g. 08/2020, for month/year start-date fields
+  education_end_mmyyyy: TODO     # e.g. 05/2024
+  bachelors_completed: TODO
+  masters_completed: TODO
+  gpa: TODO
+  education_history: []
+  certifications: []
+  current_employer: TODO
+  current_title: TODO
+  resume_title: TODO
+  current_start_date: TODO
+  reason_for_leaving_current: TODO
+  may_contact_current_employer: TODO
+  references: TODO
+preferences:
+  salary_expected_range: TODO
+  salary_minimum_single_number: TODO
+  hourly_if_asked: TODO
+  earliest_start_date: TODO
+  notice_period: TODO
+  willing_to_relocate: TODO
+  relocation_exclusions: TODO
+  work_modes_ok: TODO
+  max_travel_percent: TODO
+  shift_work_nights_weekends_ok: TODO
+  on_call_ok: TODO
+  driver_license: TODO
+  can_lift_50_lbs: TODO
+  contract_to_hire_ok: TODO
+voluntary_disclosures:
+  gender: TODO
+  race_ethnicity: TODO
+  hispanic_latino: TODO
+  veteran_status: TODO
+  disability_status: TODO
+  religion: TODO
+  sexual_orientation: TODO
+  pronouns: TODO
+defaults:
+  how_did_you_hear: TODO
+  previously_worked_here: TODO
+  relatives_at_company: TODO
+  criminal_history: TODO
+  worked_for_government: TODO
+  relatives_in_government: TODO
+  non_compete_or_other_agreement: TODO
+  ever_terminated_or_asked_to_resign: TODO
+  firearms_possessed: TODO
+  worked_for_msp: TODO
+  over_18: TODO
+  agree_to_background_check: TODO
+  agree_to_drug_screen: TODO
+  sms_opt_in: TODO
+  cover_letter: TODO
+learned_answers: []
+
+# Optional. One entry per school or job, used for date fields on generic portals.
+# match = words that appear near the field (school or employer name); dates as MM/DD/YYYY.
+date_answers: []
+# - match: ["state university", "b.s."]
+#   start: 08/20/2018
+#   end: 05/15/2022
