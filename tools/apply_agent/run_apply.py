@@ -477,6 +477,8 @@ DEAD_ENDS = [   # (regex on the script's stuck note, outcome, reason) - nothing 
     (r"limit of 3 applications|3 applications in (?:a )?30|3-in-30", "stuck", "Google Careers 3-in-30-days limit"),
     (r"verification email did not arrive", "stuck", "verification email never arrived"),
     (r"account wall without a usable button", "stuck", "account wall the script cannot use"),
+    # Dec 28 2026: UKG's one Auth0 account got locked after repeated wrong-password tries; every retry extends the lock
+    (r"account locked after too many incorrect sign-in attempts", "stuck", "UKG account locked, needs the applicant (password reset)"),
     # Dec 24 2026: "could not find an Apply button or any form" is NO LONGER a dead end: the script reads the DOM once, but many
     # employer pages render the apply widget with JS; Claude in Chrome can read those. It is handed to Claude (once, gate rule 3).
 ]
