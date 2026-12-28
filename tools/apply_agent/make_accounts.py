@@ -1,14 +1,15 @@
 """
 Create career-portal accounts for the jobs the auto-apply agent got stuck on (Workday first).
 
-Uses os.environ.get("JOB_EMAIL", "") and APPLY_ACCOUNT_PASSWORD from .env, reads the verification email over IMAP,
-and writes ~/job_agent\\passwords.csv in Chrome's import format. Import that file once in
+Uses <ALERT_GMAIL_ADDRESS> and APPLY_ACCOUNT_PASSWORD from .env, reads the verification email over IMAP,
+and writes C:/Users/<you>\\job_agent\\passwords.csv in Chrome's import format. Import that file once in
 chrome://password-manager/settings, delete it, and Chrome autofills the logins for the agent.
 
     python tools/apply_agent/make_accounts.py --only vantage    # one trial portal, visible browser
     python tools/apply_agent/make_accounts.py                   # every Workday portal in the stuck list
 """
 import argparse
+import chrome_main  # noqa: E402  (Dec 12 2026: main-profile attach, see chrome_main.py)
 import csv
 import email
 import imaplib
@@ -27,12 +28,12 @@ try:
     from fetch_verification_code import get_verification_code, get_verification_link
 except ImportError:
     get_verification_code = get_verification_link = None
-HOME = os.path.expanduser(r"~\job_agent")
+HOME = r"C:/Users/<you>\job_agent"
 CSV_PATH = os.path.join(HOME, "passwords.csv")
 DONE_PATH = os.path.join(HOME, "accounts_done.json")
 SHOTS = os.path.join(HOME, "logs", "shots")
-KEY = os.path.expanduser(os.environ.get("VPS_SSH_KEY_PATH", "~/.ssh/id_ed25519"))
-VPS = os.environ.get("VPS_USER", "ubuntu") + "@" + os.environ.get("VPS_HOST", "your.vps.ip")
+KEY = r"<VPS_SSH_KEY_PATH>"
+VPS = "ubuntu@<ip>"
 WORKDAY = re.compile(r"myworkdayjobs\.com|\.wd\d+\.", re.I)
 
 
@@ -216,7 +217,7 @@ def main():
     todo += [{"company": urlparse(u).netloc.split(".")[0], "url": u} for u in a.url]
     print(f"{len(todo)} portal(s)")
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(os.path.join(HOME, "signup_profile"), headless=a.headless,
+        ctx = chrome_main.persistent(p, os.path.join(HOME, "signup_profile"), headless=a.headless,
                                                    viewport={"width": 1200, "height": 900})
         page = ctx.new_page()
         for c in todo:

@@ -8,7 +8,7 @@ as "stuck" instead of guessing.
 Safety: unless --submit is given, a code-level guard blocks every click on a Submit-type button and any
 Enter key press, so a dry run can never send an application, whatever the AI decides.
 
-    ~/job_agent/venv/Scripts/python.exe tools/apply_agent/apply_agent.py \
+    C:/Users/<you>/job_agent/venv/Scripts/python.exe tools/apply_agent/apply_agent.py \
         --url https://jobs.lever.co/... --company Sophos --title "Network Engineer" --resume path.pdf [--jd jd.txt]
 """
 import argparse
@@ -31,7 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 PROFILE = os.path.join(ROOT, "tools", "jobs_v2", "applicant_profile.yaml")
 BASE_RESUME = os.path.join(ROOT, ".tmp", "base_resume.md")
 COVER = os.path.join(ROOT, ".tmp", "cover_letter_generic.md")
-AGENT_HOME = os.path.expanduser(r"~\job_agent")
+AGENT_HOME = r"C:/Users/<you>\job_agent"
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 from typing import Literal  # noqa: E402
 from pydantic import BaseModel  # noqa: E402

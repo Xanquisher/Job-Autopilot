@@ -29,8 +29,8 @@ try:
 except ImportError:
     generic_apply = None
 
-WORKSPACE_RESUME = os.path.join(ROOT, "Job Docs", "resumes", "Resume_Base.pdf")
-JOB_AGENT_RESUME = os.path.expanduser(r"~\job_agent\files\Resume.pdf")
+WORKSPACE_RESUME = os.path.join(ROOT, "Job Docs", "resumes", "Applicant_Name_NetworkAdmin.pdf")
+JOB_AGENT_RESUME = r"C:/Users/<you>\job_agent\files\Applicant_Name_Resume.pdf"
 DEFAULT_RESUME = WORKSPACE_RESUME if os.path.exists(WORKSPACE_RESUME) else JOB_AGENT_RESUME
 
 RESULTS_PATH = os.path.join(ROOT, ".tmp", "applied_batch_results.jsonl")
@@ -60,7 +60,7 @@ def mark_applied(key, outcome="applied", note=""):
 
     # Write to local tracking files
     line = json.dumps({"key": key, "outcome": outcome, "notes": note, "at": datetime.now(timezone.utc).isoformat()})
-    for p in (RESULTS_PATH, os.path.join(ROOT, ".tmp", "results.jsonl"), os.path.expanduser(r"~\job_agent\queue\results.jsonl")):
+    for p in (RESULTS_PATH, os.path.join(ROOT, ".tmp", "results.jsonl"), r"C:/Users/<you>\job_agent\queue\results.jsonl"):
         try:
             with open(p, "a", encoding="utf-8") as f:
                 f.write(line + "\n")

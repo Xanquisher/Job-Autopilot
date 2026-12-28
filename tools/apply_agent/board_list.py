@@ -13,7 +13,7 @@ import os
 import subprocess
 
 HOME = os.path.expanduser("~/job_agent")
-SSH = ["ssh", "-i", os.environ.get("VPS_SSH_KEY_PATH", "~/.ssh/id_ed25519"), os.environ.get("VPS_USER", "ubuntu") + "@" + os.environ.get("VPS_HOST", "your.vps.ip")]
+SSH = ["ssh", "-i", "C:/Users/<you>/Downloads/<ssh-key>.key", "ubuntu@<ip>"]
 REMOTE = r'''cd ~/job_v2 && venv/bin/python - <<'EOF'
 import sqlite3, json, datetime
 from urllib.parse import urlparse

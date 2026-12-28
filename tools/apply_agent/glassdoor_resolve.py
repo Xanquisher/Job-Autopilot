@@ -9,6 +9,7 @@ opens and, when that lands on an employer or ATS page (not a board, Indeed or a 
 apply_queue.py --set-url so the script lanes apply to it. Stops at the first Cloudflare / block page on Glassdoor itself.
 """
 import argparse
+import chrome_main  # noqa: E402  (Dec 12 2026: main-profile attach, see chrome_main.py)
 import json
 import os
 import random
@@ -22,7 +23,7 @@ sys.path.insert(0, HERE)
 from make_accounts import HOME, real_click  # noqa: E402
 
 PROFILE = os.path.join(HOME, "glassdoor_profile")
-SSH = ["ssh", "-i", os.environ.get("VPS_SSH_KEY_PATH", "~/.ssh/id_ed25519"), os.environ.get("VPS_USER", "ubuntu") + "@" + os.environ.get("VPS_HOST", "your.vps.ip")]
+SSH = ["ssh", "-i", "C:/Users/<you>/Downloads/<ssh-key>.key", "ubuntu@<ip>"]
 BOARD = re.compile(r"glassdoor|indeed|linkedin|ziprecruiter|monster|careerbuilder|simplyhired|adzuna|bebee|jobleads|"
                    r"learn4good|trabajo|snagajob|appcast|jobmesh|remotehunter|talent\.com|jooble|lensa|dice\.com|"
                    r"google\.com|bing\.com|facebook|click\.|doubleclick|recruitics|joveo|jobcase", re.I)
@@ -130,6 +131,8 @@ def main():
     ap.add_argument("--limit", type=int, default=45)
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--indeed", action="store_true", help="include indeed.com-only stuck jobs")
+    ap.add_argument("--days", type=int, default=0, help="only stuck jobs from the last N days (0=all)")
+    ap.add_argument("--fallback-search", action="store_true", help="when blocked by Cloudflare, try registry/ATS-API/LinkedIn search fallback")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--url", action="append", default=[])
     a = ap.parse_args()
@@ -137,12 +140,16 @@ def main():
         jobs = [[f"dryrun|{i}", "Manual", "Test", u] for i, u in enumerate(a.url)]
     else:
         sql = LIST_REMOTE.replace('"glassdoor.com" in u', '("glassdoor.com" in u or "indeed.com" in u)') if a.indeed else LIST_REMOTE
+        if a.days > 0:
+            sql = sql.replace("for r in c.execute",
+                              f"import datetime as _dt; _cut=(_dt.datetime.now(_dt.timezone.utc)-_dt.timedelta(days={a.days})).replace(tzinfo=None).isoformat()\nfor r in c.execute")
+            sql = sql.replace("if x and x[\"outcome\"] != \"stuck\":", "if x and (x[\"outcome\"] != \"stuck\" or (x.get(\"at\") or \"\") < _cut):")
         jobs = json.loads(vps("venv/bin/python -", stdin=sql).splitlines()[-1])[:a.limit]
     print(len(jobs), "Glassdoor/Indeed-only jobs to look at", flush=True)
     stats = {"resolved": 0, "no_button": 0, "landed_on_board": 0, "closed": 0, "error": 0}
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(PROFILE, headless=a.headless, viewport={"width": 1280, "height": 900})
+        ctx = chrome_main.persistent(p, PROFILE, headless=a.headless, viewport={"width": 1280, "height": 900})
         page = ctx.new_page()
         for k, company, title, gl in jobs:
             unwrapped = unwrap_redirect_url(gl)
@@ -220,6 +227,14 @@ def main():
                 except Exception:
                     break
         ctx.close()
+    if a.fallback_search and stats.get("blocked"):
+        import resolve_by_search as RBS
+        done_keys = {r[0] for r in jobs}
+        print("Handing blocked/remaining jobs to resolve_by_search fallback (--days", a.days or 4, ")...", flush=True)
+        fb_args = [sys.executable, os.path.join(HERE, "resolve_by_search.py"), "--days", str(a.days or 4), "--use-linkedin"]
+        if a.dry_run:
+            fb_args.append("--dry")
+        r_fb = subprocess.run(fb_args, capture_output=False, text=True)
     print(json.dumps(stats))
 
 

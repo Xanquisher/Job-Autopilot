@@ -17,8 +17,8 @@ import subprocess
 import sys
 import webbrowser
 
-KEY = os.path.expanduser(os.environ.get("VPS_SSH_KEY_PATH", "~/.ssh/id_ed25519"))
-VPS = os.environ.get("VPS_USER", "ubuntu") + "@" + os.environ.get("VPS_HOST", "your.vps.ip")
+KEY = r"<VPS_SSH_KEY_PATH>"
+VPS = "ubuntu@<ip>"
 CHROME = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
           r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"]
 

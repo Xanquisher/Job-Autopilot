@@ -30,6 +30,7 @@ PR = PROFILE["preferences"]
 VD = PROFILE["voluntary_disclosures"]
 DF = PROFILE["defaults"]
 
+import sponsor_answer  # noqa: E402
 YES, NO = "Yes", "No"
 
 RULES = [
@@ -47,7 +48,9 @@ RULES = [
     (r"address", ID["address_line1"]),
     (r"city", ID["city"]),
     (r"postal|zip", ID["zip"]),
-    (r"\bstate\b|province", ID["state"]),
+    (r"(?:live|reside|located)\s+in\b.*virginia", YES),
+    (r"(?:live|reside|located)\s+in\b", NO),
+    (r"\bstate\b|province", "VA"),
     (r"country", "United States"),
     (r"start date|available to start", PR["earliest_start_date"]),
     (r"notice period", PR["notice_period"]),
@@ -65,17 +68,32 @@ RULES = [
 def answer_for_label(label_text):
     for rx, ans in RULES:
         if re.search(rx, label_text, re.I):
+            if rx == r"sponsor":
+                ans = sponsor_answer.answer(ans, label_text)     # Dec 16: Yes for jobs from H-1B sponsors, else unchanged
             return ans
     return None
 
 
 def best_option(ans, options):
-    ans_str = str(ans).lower()
-    for opt in options:
-        opt_str = opt.lower()
-        if ans_str == opt_str or opt_str.startswith(ans_str) or ans_str in opt_str:
+    if ans is None:
+        return None
+    opts = [o.strip() for o in options if o and o.strip() and not re.match(r"^(select|choose|--)", o.strip(), re.I)]
+    if not opts:
+        return None
+    ans_str = str(ans).strip().lower()
+    for opt in opts:
+        if opt.lower() == ans_str:
             return opt
-    return options[0] if options else None
+    if ans_str in ("yes", "no"):
+        for opt in opts:
+            if re.match(rf"^{ans_str}\b", opt.lower()):
+                return opt
+        return None
+    for opt in opts:
+        opt_str = opt.lower()
+        if opt_str.startswith(ans_str) or ans_str in opt_str:
+            return opt
+    return None
 
 
 class JazzHRApplicant:
@@ -104,7 +122,7 @@ class JazzHRApplicant:
             "#resumator-phone-value": ID["phone"],
             "#resumator-address-value": ID["address_line1"],
             "#resumator-city-value": ID["city"],
-            "#resumator-state-value": ID["state"],
+            "#resumator-state-value": "VA",
             "#resumator-postal-value": ID["zip"],
         }
         for sel, val in fields_map.items():
@@ -161,7 +179,7 @@ def apply(url, resume_pdf, jd="", dry_run=False, headless=True):
             args=["--disable-blink-features=AutomationControlled"]
         )
         ctx = browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/<ip> Safari/537.36",
             viewport={"width": 1280, "height": 900}
         )
         page = ctx.new_page()
@@ -194,6 +212,19 @@ def apply(url, resume_pdf, jd="", dry_run=False, headless=True):
         applicant = JazzHRApplicant(page, resume_pdf, jd, dry_run=dry_run)
         applicant.fill_form()
         applicant.shot("filled")
+
+        cap_hit = False
+        for cap_el in page.locator("iframe[src*='recaptcha/api2/anchor']:visible, iframe[src*='hcaptcha']:visible, .g-recaptcha:visible").all():
+            try:
+                box = cap_el.bounding_box()
+                if box and box.get("height", 0) >= 60:
+                    cap_hit = True
+                    break
+            except Exception:
+                pass
+        if cap_hit:
+            browser.close()
+            return {"outcome": "stuck", "notes": "JazzHR captcha widget visible (needs the applicant)", "stuck_questions": []}
 
         submit_btn = None
         for sel in [
@@ -240,7 +271,7 @@ def apply(url, resume_pdf, jd="", dry_run=False, headless=True):
             return {"outcome": "applied", "notes": "Submitted JazzHR form (page redirected)"}
 
         browser.close()
-        return {"outcome": "applied", "notes": "Submitted JazzHR form (checked completion)", "stuck_questions": []}
+        return {"outcome": "stuck", "notes": "clicked Submit but no confirmation shown on JazzHR", "stuck_questions": []}
 
 
 def main():

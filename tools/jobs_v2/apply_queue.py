@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from registry import Registry  # noqa: E402
-from tailor import file_name as tailor_name  # noqa: E402
+from tailor import file_name as tailor_name, OUT_DIR as TAILOR_DIR  # noqa: E402
 
 FOCUS = re.compile(
     r"data ?cent(er|re)|\bdatacenter|\bdc ?(ops|operations|engineer|infrastructure|network)|\bdco\b|"
@@ -73,7 +73,9 @@ def build(limit, days, include_unfocused=False):
     status = sheet_statuses()
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     out = []
-    for r in reg.db.execute("SELECT * FROM jobs WHERE status='sent' AND fit IN ('Strong','Possible','Unchecked') "
+    # Dec 11 2026: a blank fit (AI check never stored) counts as Unchecked, not as a reject
+    for r in reg.db.execute("SELECT * FROM jobs WHERE status='sent' AND (fit IN ('Strong','Possible','Unchecked') "
+                            "OR fit IS NULL OR fit = '') "
                             "AND posted_at >= ?", (since,)):
         k = r["key"]
         if k in attempted or status.get(k) in DONE_STATUSES:
@@ -85,7 +87,7 @@ def build(limit, days, include_unfocused=False):
         urls = (direct + " " + (d.get("apply") or "") + " " + (r["url"] or "")).replace("-", " ").replace("/", " ")
         if NON_US.search((r["location"] or "") + " " + urls):
             continue
-        # W2-only rule (applicant decision, ): C2C / corp-to-corp / 1099 / self-employed postings never reach the queue,
+        # W2-only rule (the applicant, Nov 2): C2C / corp-to-corp / 1099 / self-employed postings never reach the queue,
         # unless the posting also offers W2 (and does not say "no W2")
         txt = (r["title"] or "") + " " + (d.get("description") or "")
         # Nov 20 2026 (the applicant): drop any posting that says no sponsorship / citizens only / clearance, even if already on the sheet
@@ -98,15 +100,21 @@ def build(limit, days, include_unfocused=False):
         board = d.get("apply") or r["url"] or ""
         lid = next((s.split(":", 1)[1] for s in d.get("source_ids", []) if s.startswith("linkedin:")), None)
         t = tailored.get(k) or {}
+        # Dec 27 2026: a tailored record whose PDF is not on disk (Dec 19 data-center-tracker uploads kept only the Drive
+        # link) made run_apply.py skip the job every run ("no tailored resume"); report no PDF so prepare() re-tailors it.
+        # The check runs only where the tailored folder exists (the VPS); a laptop import keeps the old behaviour.
+        pdf_name = tailor_name({"company": r["company"], "title": r["title"]}) + ".pdf"
+        pdf_ok = bool(t.get("url")) and (not os.path.isdir(TAILOR_DIR) or os.path.exists(os.path.join(TAILOR_DIR, pdf_name)))
         out.append({
             "key": k, "title": r["title"], "company": r["company"], "location": r["location"],
             "fit": r["fit"], "score": r["score"], "h1b": d.get("h1b") or "", "tier": tier(d.get("h1b")),
             "posted_at": r["posted_at"], "employer_url": direct, "board_url": board,
             "linkedin_url": f"https://www.linkedin.com/jobs/view/{lid}" if lid else "",
-            # tailor.py saves Applicant_<Company>_<Title>.pdf in .tmp/tailored; else the base resume
-            "resume_pdf": (tailor_name({"company": r["company"], "title": r["title"]}) + ".pdf") if t.get("url") else "",
+            # tailor.py saves Applicant_Name_<Company>_<Title>.pdf in .tmp/tailored; else the base resume
+            "resume_pdf": pdf_name if pdf_ok else "",
             "tailored_resume_drive_url": t.get("url") or "",
             "job_description": (d.get("description") or "")[:3500],
+            "salary": d.get("salary") or "",
         })
     # fresh first within a tier: postings older than ~5 days were often closed by the time the agent got there (Oct 20)
     age_days = lambda j: (datetime.now(timezone.utc) - datetime.fromisoformat(j["posted_at"])).days if j["posted_at"] else 99
@@ -114,7 +122,37 @@ def build(limit, days, include_unfocused=False):
     # older postings follow in the earlier order
     age_h = lambda j: (datetime.now(timezone.utc) - datetime.fromisoformat(j["posted_at"])).total_seconds() / 3600 if j["posted_at"] else 9999
     out.sort(key=lambda j: (age_h(j) > 36, int(age_h(j) // 3) if age_h(j) <= 36 else 0, j["tier"], age_days(j) > 4, -(j["score"] or 0), age_days(j)))
+    # Dec 16 2026 (the applicant): best matches first (sponsor + high pay + high fit, then sponsor + fit, then pay + fit, then the rest
+    # by fit score, newest first). Ordering only: every job stays in the queue. See priority.py; priority_off.flag = old order.
+    import priority
+    if priority.enabled():
+        out.sort(key=lambda j: priority.key(j["h1b"], j["salary"], j["fit"], j["score"], j["posted_at"]))
+    # Dec 3 2026 (the applicant): Google allows 3 applications per month. Count the last 30 days of submissions and let only the
+    # best-ranked remaining jobs through, so no Claude slot is wasted on a job Google will reject.
+    out = apply_company_caps(out, attempted)
     return out[:limit]
+
+
+COMPANY_CAPS = {"google": 3}      # company key prefix (as in the job key) -> max applications per rolling 30 days
+
+
+def apply_company_caps(jobs, attempted):
+    cut = (datetime.now(timezone.utc) - timedelta(days=30)).replace(tzinfo=None).isoformat()
+    left = {}
+    for co, cap in COMPANY_CAPS.items():
+        recent = [x.get("outcome") for k, x in attempted.items() if k.split("|")[0] == co and (x.get("at") or "") >= cut]
+        applied, tries = recent.count("applied"), recent.count("applied") + recent.count("stuck")
+        # at most `cap` submissions, and at most 2 failed tries on top, so a broken form cannot drain the whole list
+        left[co] = max(0, min(cap - applied, cap + 2 - tries))
+    kept = []
+    for j in jobs:
+        co = j["key"].split("|")[0]
+        if co in left:
+            if left[co] <= 0:
+                continue
+            left[co] -= 1
+        kept.append(j)
+    return kept
 
 
 def set_url(key, url):

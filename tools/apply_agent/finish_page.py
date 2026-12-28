@@ -9,14 +9,13 @@ The page keeps its ticks in the artifact's db (collection "done", doc id = key w
 the page with new jobs never loses a tick. Publish to https://claude.ai/artifact/LfFi2dWREyJb5oeL5aERuK (capabilities db).
 Sync (done by Claude on request): applied -> sheet Applied + registry applied; expired -> sheet Skipped + registry closed.
 """
-import os
 import argparse
 import html
 import json
 import subprocess
 from datetime import datetime
 
-SSH = ["ssh", "-i", os.environ.get("VPS_SSH_KEY_PATH", "~/.ssh/id_ed25519"), os.environ.get("VPS_USER", "ubuntu") + "@" + os.environ.get("VPS_HOST", "your.vps.ip")]
+SSH = ["ssh", "-i", "C:/Users/<you>/Downloads/<ssh-key>.key", "ubuntu@<ip>"]
 REMOTE = r'''
 import sqlite3, json, datetime as d, re, sys
 sys.path.insert(0, "tools/jobs_v2"); sys.path.insert(0, "tools")
@@ -36,7 +35,7 @@ for k, x in sorted(v.items(), key=lambda kv: kv[1].get("at", ""), reverse=True):
     cap, need = bool(CAP.search(n)), bool(NEED.search(n))
     if not (cap or need) or sheet.get(k, "") in ("applied", "skipped", "rejected", "interview", "offer"):
         continue
-    r = c.execute("select company,title,url,data,status,location from jobs where key=?", (k,)).fetchone()
+    r = c.execute("select company,title,url,data,status,location,score from jobs where key=?", (k,)).fetchone()
     if not r or r[4] != "sent" or aq.NO_AUTH.search((r[1] or "") + " " + n):
         continue
     sig = re.sub(r"[^a-z0-9]", "", (r[0] + r[1]).lower())[:40]
@@ -46,15 +45,30 @@ for k, x in sorted(v.items(), key=lambda kv: kv[1].get("at", ""), reverse=True):
     dd = json.loads(r[3] or "{}")
     link = (dd.get("direct_url") or dd.get("apply") or r[2] or "").split()
     sec = "need" if (need and not cap) else ("ready" if READY.search(n) else "blocked")
+    if re.search(r"professor|program chair|\bdirector\b|\bmanager\b|\bchief\b|hyderabad|india|\bpvt\b|private limited", (r[1] or "") + " " + (r[0] or "") + " " + (r[5] or ""), re.I):
+        continue
+    core = bool(re.search(r"network|data ?cent|systems? (admin|eng)|infrastructure|\bnoc\b|sysadmin", r[1] or "", re.I))
     out.append(dict(key=k, company=r[0], title=r[1], loc=r[5] or "", url=link[0] if link else "", sec=sec,
-                    note=re.sub(r"^stuck via \w+: ", "", n)[:130]))
-print(json.dumps(out))
+                    note=re.sub(r"^stuck via \w+: ", "", n)[:130],
+                    pri=[0 if core else 1, aq.tier(dd.get("h1b")), -(r[6] or 0)]))
+# Dec 3: best first (core network/systems titles, then sponsors, then score); Google allows only 3 applications a month
+out.sort(key=lambda o: o["pri"])
+g = 0
+keep = []
+for o in out:
+    if o["key"].startswith("google|"):
+        g += 1
+        if g > 3:
+            continue
+    keep.append(o)
+print(json.dumps(keep))
 '''
 
 SECTIONS = [("ready", "Form already filled", "The auto-apply run filled these in; the captcha is usually the only step left."),
             ("blocked", "Blocked earlier", "Stopped at a human check before or during the form. Expect to fill more by hand."),
             ("need", "Needs your own answer", "Faith, ID or other questions I never answer for you. Your call whether to apply.")]
-CSS = """:root{--bg:#f6f7f9;--fg:#1c2330;--mut:#5d6778;--line:#dde1e8;--card:#fff;--acc:#1f5fbf;--ok:#2d7a46;--ex:#a05a12}
+CSS = """.lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin:0 0 8px}.lane{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px}.lane h3{font-size:15px;margin:0 0 6px}.lane ul{margin:0;padding-left:18px;color:var(--mut);font-size:14px}.lane b{color:var(--fg)}
+:root{--bg:#f6f7f9;--fg:#1c2330;--mut:#5d6778;--line:#dde1e8;--card:#fff;--acc:#1f5fbf;--ok:#2d7a46;--ex:#a05a12}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#141a24;--fg:#e6e9ef;--mut:#9aa4b5;--line:#2a3445;--card:#1b2331;--acc:#7fb0ff;--ok:#6fcf8f;--ex:#e0a45a;color-scheme:dark}}
 :root[data-theme="dark"]{--bg:#141a24;--fg:#e6e9ef;--mut:#9aa4b5;--line:#2a3445;--card:#1b2331;--acc:#7fb0ff;--ok:#6fcf8f;--ex:#e0a45a;color-scheme:dark}
 body{background:var(--bg);color:var(--fg);font:15px/1.5 Inter,system-ui,sans-serif;margin:0;padding-block:24px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
@@ -87,6 +101,13 @@ db.collection("done").onSnapshot(function(snap){clearTimeout(t);st.textContent="
 function(){clearTimeout(t);st.textContent="Could not load saved ticks."})}).catch(function(){})}
 })();"""
 
+LANES = """<h2>Today's plan: three lanes on the stuck jobs</h2>
+<div class="lanes">
+<div class="lane"><h3>Claude</h3><ul><li><b>54 requeued</b> (sign-in, upload, easy apply): the next apply runs retry them</li><li>Fix script bugs that block conversion</li><li>Sync your ticks to the sheet and registry when you say "sync"</li></ul></div>
+<div class="lane"><h3>Antigravity</h3><ul><li>Find employer pages for the <b>16 no-link jobs</b> (aggregators, Glassdoor buttons)</li><li>Easy Apply step-3 wizard fix</li><li>Re-check old stuck jobs whose site is back up</li><li>Logs each cycle in AGENT_SYNC.md</li></ul></div>
+<div class="lane"><h3>You (tonight 8 to 10 PM)</h3><ul><li>The jobs below are <b>sorted best first</b>: core network and systems roles, then sponsors, then fit score. About 3 minutes each, so the top 40 fit in two hours</li><li>Google is capped at 3 a month, so only 3 Google jobs are listed</li><li>Tick Applied or Expired on each</li></ul></div>
+</div>"""
+
 
 def row(o, i):
     did = o["key"].replace("|", "__")
@@ -116,7 +137,7 @@ def build(jobs):
     return (f'<title>Jobs To Finish</title>\n<meta name="claude:viewport-fit-sides" content="cover">\n<style>{CSS}</style>\n<main>\n'
             f'<h1>Jobs to finish by hand</h1>\n<p>Open the link and finish the application. Tick Applied when it is submitted, or tick '
             f'Expired if the posting is gone. Tell Claude "sync" and the tracker sheet and registry follow. Updated {now}. '
-            f'Sponsorship, clearance and citizenship jobs are never listed.</p>\n'
+            f'Sponsorship, clearance and citizenship jobs are never listed.</p>\n{LANES}\n'
             f'<div class="bar"><span id="cnt"></span><label><input type="checkbox" id="hide"> Hide finished</label><span id="st"></span></div>\n'
             f'{body}\n</main>\n<script>{JS}</script>')
 

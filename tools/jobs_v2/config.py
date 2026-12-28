@@ -4,6 +4,9 @@
 FRESH_HOURS = 24
 # A job is "very fresh" (eligible for the strong-fit email) if posted within this many hours.
 VERY_FRESH_HOURS = 3
+# Dec 27 2026 (the applicant: "data center jobs addition to our main job tracker sheet"): data center technician titles are no longer
+# dropped by the technician word (run.py dc_title / dc_ok); they land in All Jobs plus this tab instead of the day tab.
+DC_TAB = "Data Center"
 
 # JobSpy searches (LinkedIn / Glassdoor / Indeed). Hourly runs look back HOURLY_LOOKBACK hours (overlap
 # guards against gaps); one daily sweep looks back a full day with more results to catch anything missed.
@@ -11,7 +14,7 @@ JOBSPY_QUERIES = [
     "network engineer", "junior network engineer", "network administrator", "network analyst",
     "systems administrator", "systems engineer network", "data center engineer", "infrastructure engineer",
     "noc engineer", "network operations engineer",
-    # Oct 18 2026: one-month data-center focus (auto-apply only takes data center / infrastructure roles)
+    # Oct 18 2026: one-month data-center focus (auto-apply only takes DC / infrastructure roles)
     "data center operations engineer", "infrastructure deployment engineer", "data center network engineer",
 ]
 JOBSPY_SITES = ["linkedin", "glassdoor", "indeed"]
@@ -81,7 +84,7 @@ ATS_TARGETS = [
     {"name": "Modal", "ats": "ashby", "token": "modal"},
     {"name": "Scale AI", "ats": "greenhouse", "token": "scaleai"},
     {"name": "Zoox", "ats": "lever", "token": "zoox"},
-    # large employers with big infrastructure teams (national)
+    # large employers with big infrastructure teams (home area and national)
     {"name": "Capital One", "ats": "workday", "token": "capitalone.wd12.myworkdayjobs.com|Capital_One", "search": WD_SEARCH},
     {"name": "Freddie Mac", "ats": "workday", "token": "freddiemac.wd5.myworkdayjobs.com|External", "search": WD_SEARCH},
     {"name": "Fannie Mae", "ats": "workday", "token": "fanniemae.wd1.myworkdayjobs.com|FannieMaeCareers", "search": WD_SEARCH},
@@ -94,3 +97,16 @@ ATS_TARGETS = [
 # Delivery
 SUMMARY_HOURS_ET = (7, 13, 19)       # summary email of everything added since the previous summary
 STRONG_FIT_SCORE = 75                # rule score until the AI fit checker (phase 2) takes over
+
+
+# Dec 11 2026 (the applicant): employer boards (Greenhouse / Lever / Ashby / Workday) found by board_discovery.py are collected too.
+# ATS_TARGETS_BASE = the hand-picked list above; the discovered file is merged in, never overwriting a hand-picked name.
+ATS_TARGETS_BASE = list(ATS_TARGETS)
+try:
+    import json as _json, os as _os
+    _p = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "data", "ats_boards.json")
+    if _os.path.exists(_p):
+        _have = {t["name"].lower() for t in ATS_TARGETS}
+        ATS_TARGETS = ATS_TARGETS + [t for t in _json.load(open(_p, encoding="utf8")) if t["name"].lower() not in _have]
+except Exception:
+    pass

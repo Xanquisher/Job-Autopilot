@@ -41,8 +41,8 @@ Rules:
 - If "options" is given, answer with the exact text of one option.
 - Free-text answers: first person, under 120 words, short plain sentences with contractions. No em dashes, no
   "not just X but Y", no tidy three-part lists, no words like "genuinely", "passionate", "leverage".
-- The applicant's own stated answers are in the profile and facts files (EEO, veteran, disability, sponsorship,
-  clearance). Use exactly those, never your own guess.
+- the applicant's own stated answers (use them): Asian, Male, not a protected veteran, no disability, does not need sponsorship
+  now or in the future (answer No to every sponsorship question), no security clearance held.
 - Answer SKIP (exactly) for: faith or religion, SSN or any government ID, criminal history, anything the files do not support.
 Reply with ONLY a JSON object mapping each question text to its answer (or "SKIP"). No prose, no code fence."""
 

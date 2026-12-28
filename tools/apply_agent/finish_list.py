@@ -53,7 +53,7 @@ def table(rows):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=7)
-    ap.add_argument("--out", default=".tmp/finish_list.html")
+    ap.add_argument("--out", default=r"C:/Users/<you>\OneDrive\Documents\Megasync2026\AI\Getting a job\.tmp\finish_list.html")
     a = ap.parse_args()
     r = subprocess.run(sr.SSH + ["cd ~/job_v2 && venv/bin/python -"], input=sr.REMOTE % a.days, capture_output=True,
                        text=True, encoding="utf-8", timeout=180)

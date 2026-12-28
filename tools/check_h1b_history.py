@@ -59,7 +59,7 @@ H1B_KNOWN_SPONSORS = {
     "cognizant": {"filings": "5000+", "approval_rate": "85%+", "verdict": "HIGHLY FRIENDLY", "notes": "Major OPT/H1B employer"},
     "accenture": {"filings": "5000+", "approval_rate": "85%+", "verdict": "FRIENDLY", "notes": "Large sponsor"},
     "deloitte": {"filings": "3000+", "approval_rate": "80%+", "verdict": "MODERATE", "notes": "Some roles need clearance"},
-    "tech mahindra": {"filings": "2000+", "approval_rate": "85%+", "verdict": "FRIENDLY", "notes": "Large IT services firm, frequent filer"},
+    "tech mahindra": {"filings": "2000+", "approval_rate": "85%+", "verdict": "FRIENDLY", "notes": "Your former employer - good connection"},
     "hcl": {"filings": "3000+", "approval_rate": "85%+", "verdict": "FRIENDLY", "notes": "Major OPT/H1B employer"},
 
     # MSPs and networking-focused companies

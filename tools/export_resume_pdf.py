@@ -5,13 +5,13 @@ Uses python-docx for formatting and docx2pdf (via Microsoft Word) for PDF conver
 
 Usage:
     # Base resume → Job Docs/resumes/
-    python tools/export_resume_pdf.py --name "Resume_Base"
+    python tools/export_resume_pdf.py --name "Applicant_Name_NetworkAdmin"
 
     # Tailored file → custom output folder
     python tools/export_resume_pdf.py \
         --input .tmp/resumes/NRAO_resume.md \
         --name "NRAO_ManagerNetworkServices" \
-        --output-dir "~/Documents/Job Applications"
+        --output-dir "C:/Users/<you>/OneDrive/Documents/Megasync2026/Job Applications"
 
 Output:  <output-dir>/<name>.docx  and  <output-dir>/<name>.pdf
 """

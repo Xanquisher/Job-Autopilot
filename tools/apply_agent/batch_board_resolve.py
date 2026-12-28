@@ -1,7 +1,7 @@
 """
 Batch Board Job Resolver for Antigravity (Section 11 of AGENT_SYNC.md)
 
-Iterates over untouched board jobs in ~/job_agent\\queue\\board_jobs.md.
+Iterates over untouched board jobs in C:/Users/<you>\\job_agent\\queue\\board_jobs.md.
 Uses linkedin_profile to inspect LinkedIn jobs, detects closed postings, Easy Apply,
 W2/C2C rules, and resolves external employer URLs.
 
@@ -10,6 +10,7 @@ Updates the VPS apply_queue via SSH:
   - Easy Apply / Closed / Not W2 / Amazon: apply_queue.py --mark KEY skipped 'REASON'
 """
 import argparse
+import chrome_main  # noqa: E402  (Dec 12 2026: main-profile attach, see chrome_main.py)
 import json
 import os
 import re
@@ -24,7 +25,7 @@ HOME = os.path.expanduser("~/job_agent")
 BOARD_JOBS_FILE = os.path.join(HOME, "queue", "board_jobs.md")
 PROGRESS_FILE = os.path.join(HOME, "queue", "board_resolved.json")
 PROFILE = os.path.join(HOME, "linkedin_profile")
-SSH = ["ssh", "-i", os.environ.get("VPS_SSH_KEY_PATH", "~/.ssh/id_ed25519"), os.environ.get("VPS_USER", "ubuntu") + "@" + os.environ.get("VPS_HOST", "your.vps.ip")]
+SSH = ["ssh", "-i", "C:/Users/<you>/Downloads/<ssh-key>.key", "ubuntu@<ip>"]
 
 
 def vps(cmd):
@@ -71,9 +72,9 @@ NO_AUTH = re.compile(
 
 
 def check_fit(title, company, desc):
-    # 1. Excluded employer (EXCLUDED_EMPLOYERS): check company ONLY, not description mentions
-    if re.search(os.environ.get("EXCLUDED_EMPLOYERS", r"(?!x)x"), company or "", re.I):
-        return False, "excluded employer"
+    # 1. Amazon / AWS: check company ONLY (not description mentions of AWS skills)
+    if re.search(r"\b(amazon|aws|amazon web services)\b", company or "", re.I):
+        return False, "amazon/aws"
 
     # 2. Non-fit roles / technician / sales
     if re.search(r"\b(cable technician|fiber technician|deskside technician|bench technician|assembler|welder|driver|sales|marketing|account executive)\b", title or "", re.I):
@@ -164,7 +165,7 @@ def run_batch(limit=35, max_external=30, dry_run=False, urls=None):
     batch = pending[:limit]
 
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(PROFILE, headless=True, viewport={"width": 1280, "height": 900})
+        ctx = chrome_main.persistent(p, PROFILE, headless=True, viewport={"width": 1280, "height": 900})
         page = ctx.new_page()
 
         for idx, job in enumerate(batch):
@@ -187,9 +188,10 @@ def run_batch(limit=35, max_external=30, dry_run=False, urls=None):
                 except Exception:
                     pass
 
-                # Check already applied badge on LinkedIn
+                # Check already applied badge or body status on LinkedIn
                 applied_badge = page.locator('.jobs-s-apply, .artdeco-inline-feedback')
-                if applied_badge.count() and re.search(r"\bapplied\b", applied_badge.first.inner_text() or "", re.I):
+                body_low = (page.inner_text("body") or "").lower()
+                if (applied_badge.count() and re.search(r"\bapplied\b", applied_badge.first.inner_text() or "", re.I)) or "application submitted" in body_low:
                     print("  -> Already applied on LinkedIn", flush=True)
                     if not dry_run:
                         vps(f"venv/bin/python tools/jobs_v2/apply_queue.py --mark {shlex.quote(key)} applied 'already applied on LinkedIn'")
@@ -292,7 +294,12 @@ def run_batch(limit=35, max_external=30, dry_run=False, urls=None):
                             final_url = decode_safety_url(new_p.url)
                             new_p.close()
                         except Exception:
-                            pass
+                            page.wait_for_timeout(1500)
+                            dlg = page.locator('a:has-text("Continue applying"), a[href*="/safety/go"]:not([href*="eeoc"]):not([href*="poster"])')
+                            if dlg.count():
+                                final_url = decode_safety_url(dlg.first.get_attribute("href") or "")
+                            elif "linkedin.com" not in page.url:
+                                final_url = decode_safety_url(page.url)
 
                     final_url = clean_url(decode_safety_url(final_url))
                     if final_url.startswith("http") and "linkedin.com" not in final_url:

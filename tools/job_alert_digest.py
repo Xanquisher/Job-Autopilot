@@ -255,7 +255,22 @@ def summary_html(jobs, heading, note=""):
     )
 
 
-def send_email(env, subject, text, body, attachments=()):
+def _daily_mode():
+    """Dec 16 2026 (the applicant): ONE daily email at 8 AM ET (jobs_v2/daily_digest.py). Every other update email is held back and
+    written to .tmp/email_suppressed.log instead. Back to the old emails: create tools/daily_digest_off.flag next to this file."""
+    return not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "daily_digest_off.flag"))
+
+
+def send_email(env, subject, text, body, attachments=(), daily=False):
+    if not daily and _daily_mode():
+        try:
+            tmp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".tmp")
+            os.makedirs(tmp, exist_ok=True)
+            with open(os.path.join(tmp, "email_suppressed.log"), "a", encoding="utf-8") as f:
+                f.write(f"[{datetime.now():%Y-%m-%d %H:%M}] {subject}\n{text[:1500]}\n---\n")
+        except Exception:
+            pass
+        return True, "held back (daily-digest mode; see .tmp/email_suppressed.log)"
     user = env.get("ALERT_GMAIL_ADDRESS")
     pw = (env.get("ALERT_GMAIL_APP_PASSWORD") or "").replace(" ", "")
     if not user or not pw:

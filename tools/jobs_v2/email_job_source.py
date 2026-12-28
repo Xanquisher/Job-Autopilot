@@ -5,7 +5,7 @@ Job-board alert digests are handled by sources.alert_jobs(); status mails (confi
 by email_reader.py. This source takes whatever is left, asks a private AI provider to list any specific open
 positions the email advertises, and returns them in the normal job shape. run.py then puts them through the SAME
 filters as every other source (role fit, clearance / citizenship, W2, AI fit check) and onto the tracker sheet.
-Nothing is ever applied to straight from an email (applicant decision,  2026). Emails with no usable job are left alone.
+Nothing is ever applied to straight from an email (the applicant, Nov 9 2026). Emails with no usable job are left alone.
 """
 
 import email
@@ -73,6 +73,7 @@ def email_jobs(env, hours=30, skip_ids=None, seen_out=None):
         M.select('"[Gmail]/All Mail"', readonly=True)
         since = (datetime.now() - timedelta(hours=hours + 24)).strftime("%d-%b-%Y")
         _, data = M.search(None, f"(SINCE {since})")
+        skip_nums = None if ER.PRIMARY_OFF else ER.non_primary_nums(M, (datetime.now() - timedelta(hours=hours + 24)).strftime("%Y/%m/%d"))
         nums = data[0].split()[::-1]                      # newest first
     except Exception as e:
         return [], [f"email jobs: {e}"]
@@ -80,6 +81,8 @@ def email_jobs(env, hours=30, skip_ids=None, seen_out=None):
     for num in nums:
         if asked >= MAX_PER_RUN:
             break
+        if skip_nums is not None and num in skip_nums:      # Promotions/Social/Updates/Forums: never read
+            continue
         try:
             _, hdr = M.fetch(num, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM SUBJECT DATE)])")
             h = email.message_from_bytes(hdr[0][1])
@@ -93,7 +96,7 @@ def email_jobs(env, hours=30, skip_ids=None, seen_out=None):
                 received = datetime.now(timezone.utc)
             if received < cutoff:
                 continue
-            if (ER.SKIP_FROM.search(sender) or NOT_JOB_FROM.search(sender) or NOT_JOB_SUBJECT.search(subject)
+            if ((skip_nums is None and ER.SKIP_FROM.search(sender)) or NOT_JOB_FROM.search(sender) or NOT_JOB_SUBJECT.search(subject)
                     or env["ALERT_GMAIL_ADDRESS"].lower() in sender.lower()):
                 continue
             _, full = M.fetch(num, "(BODY.PEEK[])")

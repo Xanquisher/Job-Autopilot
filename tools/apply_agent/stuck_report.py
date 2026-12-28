@@ -3,10 +3,9 @@ Stuck-job report: groups every job parked as stuck (last N days) by PLATFORM and
 
     python tools/apply_agent/stuck_report.py [--days 4]
 
-Prints the table and saves it to ~/job_agent\\logs\\stuck_report.txt. The sprint calls it at the end of each
+Prints the table and saves it to C:/Users/<you>\\job_agent\\logs\\stuck_report.txt. The sprint calls it at the end of each
 day's run. Captcha-type causes are listed but marked "skip" (no free fix); everything else is a candidate for a handler.
 """
-import os
 import argparse
 import json
 import re
@@ -14,8 +13,8 @@ import subprocess
 import sys
 from collections import Counter, defaultdict
 
-SSH = ["ssh", "-i", os.environ.get("VPS_SSH_KEY_PATH", "~/.ssh/id_ed25519"), os.environ.get("VPS_USER", "ubuntu") + "@" + os.environ.get("VPS_HOST", "your.vps.ip")]
-OUT = os.path.expanduser(r"~\job_agent\logs\stuck_report.txt")
+SSH = ["ssh", "-i", "C:/Users/<you>/Downloads/<ssh-key>.key", "ubuntu@<ip>"]
+OUT = r"C:/Users/<you>\job_agent\logs\stuck_report.txt"
 
 REMOTE = r'''
 import sqlite3, json, datetime as d
@@ -45,7 +44,7 @@ PLATFORMS = [   # (regex on the apply link, name)
     (r"adzuna|bebee|jobleads|learn4good|trabajo|snagajob|monster|appcast|jobmesh|remotehunter", "Job-board mirror"),
 ]
 CAUSES = [      # (regex on the stuck note, cause, skippable?)
-    (r"captcha|turnstile|verify you are human|cloudflare", "captcha / bot wall", True),
+    (r"captcha|turnstile|verify you are human|cloudflare|aws waf|access denied|akamai|temporarily restricted|unusual activity|not a robot|human check", "captcha / bot wall (needs the applicant)", True),
     (r"apple id|sms|mfa|phone", "Apple ID / SMS code", True),
     (r"verification (code|email)|security code|authcode|otp|did not arrive|never arrived", "email/code verification", False),
     (r"sign.?in|create.?account|account (wall|creation)|password|register|login", "account / sign-in wall", False),

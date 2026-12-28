@@ -20,6 +20,7 @@ import argparse
 import html
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -36,11 +37,13 @@ import sources as S  # noqa: E402
 from registry import Registry  # noqa: E402
 from fit import check_fit  # noqa: E402
 import h1b  # noqa: E402
+import laptop_drop as LD  # noqa: E402  (Dec 27 2026: Workday sites the VPS is refused by, fetched on the laptop)
+import pay  # noqa: E402
 import job_excel as jx  # noqa: E402
 import job_alert_digest as A  # noqa: E402
 
 ET = ZoneInfo("America/New_York")
-V1_SHEET_ID = "1oLs15fejSB4GjTht76_nlejCeRwr50Qyyt37pbHV1dw"  # the v1 Job Tracker; v2 must never write there
+V1_SHEET_ID = "<drive-id>"  # the v1 Job Tracker; v2 must never write there
 
 # Job-ad aggregators / mirror sites that show up as the "company"
 AGGREGATOR = re.compile(r"remote quest|jobgether|talents? by vaia|bebee|lensa|jooble|jobright|virtual vocations|"
@@ -62,7 +65,12 @@ V2_TITLE_INCLUDE = re.compile(r"data ?cent(er|re)|technology operations (analyst
                               r"(engineer|administrator|admin)|"
                               r"it (infrastructure|systems?|operations|network|engineer|administrator|admin)|"
                               r"(voip|unified communications|collaboration|wireless|wifi|firewall|network security) "
-                              r"(engineer|administrator)|infrastructure engineer", re.I)
+                              r"(engineer|administrator)|infrastructure engineer|"
+                              # Dec 3 2026 (the applicant: "more applications"): supply was the bottleneck (queue empty by 8 AM). Adjacent
+                              # IT titles are let in; EXCLUDE (senior/lead/intern...) and the AI fit check still gate them.
+                              r"\bit (specialist|support (specialist|engineer|analyst))\b|(?<!business )(?<!business\s)systems? analyst|"
+                              r"\bnetwork (analyst|specialist)\b|\bit (infrastructure|operations) (specialist|analyst)\b", re.I)
+# Dec 3 2026 (the applicant): cloud engineer, DevOps engineer, SRE and security engineer/analyst were tried and removed on request.
 
 
 def v2_relevant(j):
@@ -77,6 +85,101 @@ def v2_relevant(j):
     return not (jx.DESC_EXCLUDE.search(j.get("description") or "") or jx.DESC_EXCLUDE.search(j["title"]))
 
 
+# ---- Dec 12 2026 (the applicant): matching rule for jobs from the Greenhouse / Lever / Ashby / Workday board feeds -----------
+# 1) location + level/non-IT title exclusions + Amazon; 2) once the full description is known: drop citizenship / clearance /
+# no-sponsorship (the existing DESC_EXCLUDE rules); 3) keep any job whose description shows networking alignment, scored with
+# keywords only (no AI). The old include-list of titles is NOT used for these jobs.
+BOARD_ATS = ("greenhouse", "lever", "ashby", "workday", "smartrecruiters", "workable", "bamboohr", "recruitee")
+NET_STRONG = re.compile(r"tcp/?ip|\brouting\b|\brouters?\b|\bswitching\b|\bswitch(es)?\b|\bbgp\b|\bospf\b|\beigrp\b|\bvlans?\b|\bmpls\b|"
+                        r"\bcisco\b|\bjuniper\b|\barista\b|palo alto|fortinet|\bf5\b|sd-?wan|load balanc|\bnoc\b|network operations|"
+                        r"cabling|\bccna\b|\bccnp\b|\bsubnet|\blan\b|\bwan\b|wi-?fi|wireless (network|access)|network (infrastructure|engineer|administr|security|monitoring|device|design|troubleshoot)", re.I)
+NET_WEAK = re.compile(r"(?<!social )(?<!professional )\bnetwork(s|ing)?\b(?! of| effect| event)|\bdns\b|\bdhcp\b|\bvpn\b|\bfirewalls?\b|"
+                      r"data ?cent(er|re)|\bfiber\b|\bfibre\b|packet|bandwidth|\bwireshark\b|\bnetflow\b|\bsnmp\b|\bipv[46]\b|\bnat\b|"
+                      r"\bhypervisor|\bvmware\b|\bcolocation\b|\bcolo\b", re.I)
+
+
+def is_board_job(j):
+    return j.get("source") == "Company site" and any((s or "").split(":")[0] in BOARD_ATS for s in j.get("source_ids", []))
+
+
+def net_score(text):
+    """(strong keyword kinds, weak keyword kinds) found in a description."""
+    strong = {m.group(0).lower() for m in NET_STRONG.finditer(text or "")}
+    weak = {m.group(0).lower() for m in NET_WEAK.finditer(text or "")}
+    return len(strong), len(weak)
+
+
+def net_aligned(text):
+    s, w = net_score(text)
+    return s >= 2 or (s >= 1 and w >= 2) or w >= 4     # tightened after the Dec 12 dry run: (1 strong, 1 weak) let sellers / testers in
+
+
+def board_ok(j):
+    """Gate for board-feed jobs. Before a description exists only location / level / company rules apply; with one,
+    citizenship-clearance-sponsorship rules and the networking score apply too. Sets j['_why'] when it says no."""
+    j.pop("_why", None)
+    if jx.EXCLUDED_COMPANIES.search(j.get("company") or "") or not jx.location_ok(j.get("location", "")):
+        j["_why"] = "board job: location / company rules"; return False
+    if jx.EXCLUDE.search(j["title"]) or V2_TITLE_EXCLUDE.search(j["title"]) or re.search(r"\b(seller|producer|marketing|designer|penetration|recruiter)\b", j["title"], re.I):
+        j["_why"] = "board job: senior level or non-IT title"; return False
+    desc = re.sub(r"\s+", " ", j.get("description") or "").strip()
+    if len(desc) < 400:
+        return True                      # no real description yet: the no-description filter decides
+    if jx.DESC_EXCLUDE.search(desc) or jx.DESC_EXCLUDE.search(j["title"]):
+        j["_why"] = "description rules (clearance / citizenship / no sponsorship)"; return False
+    if not net_aligned(desc + " " + j["title"]):
+        j["_why"] = "board job: not enough networking in the description"; return False
+    return True
+
+
+# ---- Dec 27 2026 (the applicant: "data center jobs addition to our main job tracker sheet") -----------------------------------
+# Data center technician titles ("Data Center Technician", "Network & Data Center Field Technician", "Data Center Tech")
+# used to be dropped by the technician / tech words in job_excel.EXCLUDE. On this path only those two words are relaxed:
+# every other exclusion (senior / lead / staff / director / intern / clearance / facilities / mechanical / electrical ...),
+# the location, company, description and no-description rules, the networking score for board-feed jobs and the AI fit
+# check (fit.py treats these titles like network / data center engineer titles) all still apply. Matching jobs carry
+# j["_dc"] = True and are delivered to the C.DC_TAB tab (and All Jobs) instead of the day tab.
+DC_TITLE = re.compile(r"data ?cent(er|re)|datacenter|colocation", re.I)
+DC_TECH_WORD = re.compile(r"\btechnician\b|\btech\b", re.I)
+_EXCLUDE_DC_PATTERN = jx.EXCLUDE.pattern.replace(r"technician|\btech\b|", "").replace(r"smart ?hands?|", "")
+assert "technician" not in _EXCLUDE_DC_PATTERN and r"\bsenior\b" in _EXCLUDE_DC_PATTERN and "facilit" in _EXCLUDE_DC_PATTERN
+EXCLUDE_DC = re.compile(_EXCLUDE_DC_PATTERN, re.I)
+
+
+def dc_title(j):
+    """A data center technician title that only the technician/tech words would have excluded."""
+    t = j.get("title") or ""
+    if not (DC_TITLE.search(t) and DC_TECH_WORD.search(t)):
+        return False
+    if EXCLUDE_DC.search(t) or V2_TITLE_EXCLUDE.search(t) or re.search(r"\b(manager|supervisor|leader)\b", t, re.I):
+        return False
+    return True
+
+
+def dc_ok(j):
+    """Gate for dc_title jobs: the same rules as board_ok minus the technician word. Sets j['_why'] when it says no."""
+    j.pop("_why", None)
+    if jx.EXCLUDED_COMPANIES.search(j.get("company") or "") or jx.EXCLUDED_COMPANIES.search(j["title"]):
+        j["_why"] = "data center path: company rules"; return False
+    if not jx.location_ok(j.get("location", "")):
+        j["_why"] = "data center path: location rules"; return False
+    desc = re.sub(r"\s+", " ", j.get("description") or "").strip()
+    if jx.DESC_EXCLUDE.search(j["title"]) or (desc and jx.DESC_EXCLUDE.search(desc)):
+        j["_why"] = "description rules (clearance / citizenship / no sponsorship)"; return False
+    if len(desc) >= 400 and is_board_job(j) and not net_aligned(desc + " " + j["title"]):
+        j["_why"] = "board job: not enough networking in the description"; return False
+    return True
+
+
+def rel(j):
+    """v2_relevant for ordinary jobs; board_ok for Greenhouse / Lever / Ashby / Workday feed jobs;
+    dc_ok for data center technician titles (Dec 27 2026)."""
+    if dc_title(j):
+        j["_dc"] = True
+        return dc_ok(j)
+    return board_ok(j) if is_board_job(j) else v2_relevant(j)
+
+
 TRUSTED_APPLY = re.compile(r"myworkdayjobs|greenhouse|lever\.co|ashbyhq|icims|smartrecruiters|taleo|successfactors|"
                            r"jobvite|workable|bamboohr|paylocity|adp\.com|dayforce|ultipro|oraclecloud|linkedin\.com|"
                            r"indeed\.com|glassdoor\.com", re.I)
@@ -89,9 +192,14 @@ def best_apply_link(job):
     company = re.sub(r"[^a-z0-9]", "", (job.get("company") or "").lower())[:8]
     for link in job.get("apply_options") or []:
         host = urllib.parse.urlparse(link).netloc.lower()
+        if "adzuna." in host:
+            continue                      # Dec 12 2026: Adzuna is only a redirect, never collected
         if (company and company in host.replace("-", "").replace(".", "")) or TRUSTED_APPLY.search(host):
             return link
     return job.get("url", "")
+
+
+_LI = {"last": 0.0, "fails": 0, "tripped": False}
 
 
 def linkedin_verify(job):
@@ -102,7 +210,26 @@ def linkedin_verify(job):
         return True
     probe = {"linkedin_id": lid, "posted": "", "posted_dt": None, "salary": job.get("salary", ""), "job_type": "",
              "description": "", "company": job["company"], "location": job["location"]}
-    status = B.linkedin_check(probe)
+    if _LI["tripped"]:
+        return None        # LinkedIn already refused 3 jobs in a row this run: leave the rest for the next hourly run
+    # Dec 11 2026: slow, polite fetching. >= 3-5 s between jobs, then one extra retry after a 30 s pause (linkedin_check
+    # itself already retries 3 times with 4/8/12 s backoff). Three failed jobs in a row stop LinkedIn for this run.
+    gap = 3.0 + random.random() * 2.0 - (time.time() - _LI["last"])
+    if gap > 0:
+        time.sleep(gap)
+    status = None
+    for pause in (0, 30):
+        if pause:
+            time.sleep(pause)
+        status = B.linkedin_check(probe)
+        _LI["last"] = time.time()
+        if status is not None:
+            break
+    if status is None:
+        _LI["fails"] += 1
+        _LI["tripped"] = _LI["fails"] >= 3
+    else:
+        _LI["fails"] = 0
     if status is False:
         return False
     if status is None:
@@ -137,7 +264,36 @@ def to_row(j, found_iso):
     ]
 
 
+SHEET_MAX_AGE_DAYS = 21  # Dec 11 2026 (the applicant): only touch sheet rows for jobs from the last 3 weeks
+
+
+def _too_old_keys(keys):
+    """Keys whose job (posted_at, else first_seen) is older than SHEET_MAX_AGE_DAYS. Unknown keys pass."""
+    keys = [k for k in keys if k and not str(k).startswith("__")]
+    if not keys:
+        return set()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=SHEET_MAX_AGE_DAYS)).isoformat()
+    old = set()
+    try:
+        db = Registry().db
+        for i in range(0, len(keys), 500):
+            chunk = keys[i:i + 500]
+            q = f"SELECT key, COALESCE(posted_at, first_seen) FROM jobs WHERE key IN ({','.join('?' * len(chunk))})"
+            for k, d in db.execute(q, chunk):
+                if d and d < cutoff:
+                    old.add(k)
+    except Exception as e:  # never block a sheet write because the age check failed
+        print(f"  sheet age check skipped: {e}")
+    return old
+
+
 def post_sheet(env, payload):
+    act = payload.get("action")
+    if act in ("set_status", "save_resume") and payload.get("key") in _too_old_keys([payload.get("key")]):
+        return {"ok": True, "skipped": "older than 3 weeks, sheet not updated"}
+    if act == "h1b_sync" and isinstance(payload.get("updates"), dict):
+        old = _too_old_keys(list(payload["updates"]))
+        payload["updates"] = {k: v for k, v in payload["updates"].items() if k not in old}
     url = env.get("SHEET_V2_WEBHOOK_URL")
     if not url:
         raise RuntimeError("SHEET_V2_WEBHOOK_URL not set")
@@ -221,6 +377,12 @@ def main():
                 raw += got; errors += err
     _t = time.time(); got, err = S.ats_jobs(C.ATS_TARGETS, max_age_hours=C.FRESH_HOURS + 6); stage["c_company_sites"] = time.time() - _t
     raw += got; errors += err
+    # Dec 27 2026: Workday sites that answer 429 to this VPS are fetched by the laptop (wd_laptop_collect.py) and
+    # dropped in .tmp/laptop_workday.json; same dedupe / rules / sheet path as every other collected job
+    _t = time.time(); got, err = LD.laptop_drop_jobs(max_age_hours=C.FRESH_HOURS + 6); stage["c_laptop_drop"] = time.time() - _t
+    raw += got; errors += err
+    if got:
+        print(f"  laptop workday drop: {len(got)} job(s) from the laptop collector")
     hour_key = now_et.strftime("%Y-%m-%d %H")
     # SerpAPI is shared with v1 (250 free searches/month): v2 only uses it once V2_USE_SERPAPI=1 (after v1 retires)
     if (env.get("V2_USE_SERPAPI") == "1" and now_et.hour in C.SERPAPI_SCHEDULE and env.get("SERPAPI_KEY")
@@ -236,7 +398,7 @@ def main():
     _t = time.time(); got, err = S.alert_jobs(env, hours=30, skip_ids=set(alert_seen), seen_out=new_mids)
     stage["c_alert_emails"] = time.time() - _t
     raw += got; errors += err
-    # Jobs found in ordinary emails (recruiter / employer openings): same filters, then the sheet (applicant decision,  2026)
+    # Jobs found in ordinary emails (recruiter / employer openings): same filters, then the sheet (the applicant, Nov 9 2026)
     email_seen = reg.kv_get("email_job_mids", {})
     new_email_mids = []
     try:
@@ -253,6 +415,15 @@ def main():
     print("  collected:", counts or "nothing", "| errors:", len(errors))
     for e in errors[:8]:
         print("   !", e)
+    if len(errors) > 8:   # Dec 27 2026: the rest were invisible (157 Workday sites 429 every run, only 8 shown)
+        import collections as _cl
+        grp = _cl.Counter(re.sub(r"\d+", "N", e.split(": ", 1)[-1])[:60] + " (" + e.split("/")[0] + ")" for e in errors[8:])
+        print("   ! ... and", len(errors) - 8, "more:", "; ".join(f"{v}x {k}" for k, v in grp.most_common(4)))
+    try:   # Dec 27 2026: the full error list tells the laptop collector which Workday sites refuse this VPS
+        with open(os.path.join(os.path.dirname(os.path.dirname(HERE)), ".tmp", "collect_errors.json"), "w", encoding="utf-8") as _f:
+            json.dump({"at": now.isoformat(timespec="seconds"), "errors": errors}, _f)
+    except Exception:
+        pass
 
     # ---------------------------------------------------------------- decide
     t1 = time.time(); ai_secs = 0.0; li_secs = 0.0
@@ -274,6 +445,8 @@ def main():
             if j["source"] not in m["sources"]:
                 m["sources"].append(j["source"])
             m["source_ids"] = list(dict.fromkeys(m.get("source_ids", []) + j.get("source_ids", [])))
+            if j.get("gh") and not m.get("gh"):
+                m["gh"] = j["gh"]            # Greenhouse board id: lets the description be fetched for a merged job
             for f in ("salary", "description", "direct_url", "job_type"):
                 if j.get(f) and len(str(j[f])) > len(str(m.get(f) or "")):
                     m[f] = j[f]
@@ -286,23 +459,53 @@ def main():
         status, reason = "sent", ""
         if AGGREGATOR.search(j["company"]):
             status, reason = "filtered", "job-ad aggregator, not the employer"
-        elif not v2_relevant(j):
-            status, reason = "filtered", "not a matching networking/infra role (rules)"
+        elif not rel(j):
+            status, reason = "filtered", j.pop("_why", "not a matching networking/infra role (rules)")
         if status == "sent" and V2_TITLE_EXCLUDE.search(j["title"]):
             status, reason = "filtered", "senior level (numbered grade)"
         if status == "sent" and "LinkedIn" in j["sources"]:
             _t = time.time(); _ok = linkedin_verify(j); li_secs += time.time() - _t
-            if _ok is None and not j.get("posted_at"):
+            if _ok is None and len(re.sub(r"\s+", " ", j.get("description") or "").strip()) < 400:
+                # Dec 11 2026: description fetch failed/throttled -> keep it off the sheet, try again next hourly run
+                status, reason = "retry", "LinkedIn description fetch throttled"; stats["li_desc_retry"] = stats.get("li_desc_retry", 0) + 1
+            elif _ok is None and not j.get("posted_at"):
                 # Unverified and no posting time: don't record it, so the next hourly run tries again
                 status, reason = "retry", "LinkedIn check throttled"; stats["li_retry"] = stats.get("li_retry", 0) + 1
             elif _ok is False:
                 status, reason = "filtered", "closed on LinkedIn"; stats["closed"] += 1
-            elif not v2_relevant(j):  # the page's full description can reveal clearance / no-sponsorship
-                status, reason = "filtered", "description rules (clearance / citizenship / no sponsorship)"
+            elif not rel(j):  # the page's full description can reveal clearance / no-sponsorship
+                status, reason = "filtered", j.pop("_why", "description rules (clearance / citizenship / no sponsorship)")
         if status == "sent" and j.get("gh") and not j.get("description"):
             j["description"] = S.greenhouse_description(j)
-            if not v2_relevant(j):
-                status, reason = "filtered", "description rules (clearance / citizenship / no sponsorship)"
+            if not rel(j):
+                status, reason = "filtered", j.pop("_why", "description rules (clearance / citizenship / no sponsorship)")
+        # Dec 11 2026: employer-board jobs (Workday / SmartRecruiters / Phenom list pages carry no description): read the posting's own page
+        if status == "sent" and j["source"] == "Company site" and not j.get("gh") and len(re.sub(r"\s+", " ", j.get("description") or "").strip()) < 400:
+            try:
+                _d, _where = S.employer_description(j)
+            except Exception:
+                _d, _where = "", ""
+            if len(_d.strip()) >= 400:
+                j["description"] = _d[:8000]; stats["site_desc"] = stats.get("site_desc", 0) + 1
+                if not rel(j):
+                    status, reason = "filtered", j.pop("_why", "description rules (clearance / citizenship / no sponsorship)")
+        # Dec 11 2026 (the applicant): Glassdoor jobs with no description -> same posting on the employer's own ATS / careers page.
+        # glassdoor.com itself is never fetched (no captcha / bot-check workarounds). Not found = dropped by the filter below.
+        if status == "sent" and "Glassdoor" in j["sources"] and len(re.sub(r"\s+", " ", j.get("description") or "").strip()) < 400:
+            try:
+                _d, _where = S.employer_description(j)
+            except Exception:
+                _d, _where = "", ""
+            if len(_d.strip()) >= 400:
+                j["description"] = _d[:8000]; stats["gd_found"] = stats.get("gd_found", 0) + 1
+                if not rel(j):
+                    status, reason = "filtered", j.pop("_why", "description rules (clearance / citizenship / no sponsorship)")
+            else:
+                stats["gd_missing"] = stats.get("gd_missing", 0) + 1
+        # Dec 11 2026 (the applicant): no job description = never on the sheet (no tailored resume possible, the
+        # citizenship/clearance rules can't see it, and these are often redirects that waste apply time)
+        if status == "sent" and len(re.sub(r"\s+", " ", j.get("description") or "").strip()) < 400:
+            status, reason = "filtered", "no job description"; stats["no_jd"] = stats.get("no_jd", 0) + 1
         if status == "sent":
             if not j.get("posted_at"):
                 status, reason = "stale", "posting time unknown"; stats["unknown_age"] += 1
@@ -312,6 +515,10 @@ def main():
             stats["irrelevant"] += 1
         j["status"], j["reason"] = status, reason
         if status == "sent":
+            if not j.get("salary"):     # Dec 12 2026: pay stated only in the description goes into the Salary column (feeds the High Pay tab)
+                _lab = pay.pay_label(j.get("description"))
+                if _lab:
+                    j["salary"] = _lab + " (from description)"
             jx.enrich(j)
             _t = time.time(); ai = check_fit(env, j); ai_secs += time.time() - _t   # judged once
             stats["ai_" + ai["fit"].lower()] = stats.get("ai_" + ai["fit"].lower(), 0) + 1
@@ -325,10 +532,15 @@ def main():
                 elif ai["fit"] == "Unchecked":
                     j["fit"] = "Unchecked"
                 # Visa reality: rank proven H-1B sponsors (DOL LCA filings) and cap-exempt employers higher
-                j["h1b"], bonus = h1b.label(j.get("company"))
+                j["h1b"], bonus = h1b.label(j.get("company"), j.get("description") or "")
                 j["score"] = max(0, min(100, (j["score"] or 0) + bonus))
                 j["apply"] = best_apply_link(j)
                 j["posted_label"] = posted_label(j["posted_at"])
+                if "adzuna." in urllib.parse.urlparse(j["apply"]).netloc.lower():     # Dec 12 2026 (the applicant): no Adzuna jobs
+                    stats["adzuna"] = stats.get("adzuna", 0) + 1
+                    status, reason = "adzuna", "only link is an Adzuna redirect (not collected)"
+                    reg.add(j, status, reason) if not args.dry_run else None
+                    continue
                 # Final freshness gate after every enrichment step (alert dates, page checks, merges)
                 if j["posted_at"] < datetime.now(timezone.utc) - timedelta(hours=C.FRESH_HOURS, minutes=30):
                     status, reason = "stale", f"posted {posted_label(j['posted_at'])} (final gate)"
@@ -368,9 +580,15 @@ def main():
         # Same company + title from two sources or locations in one run -> one key; keep the best-scored row only
         seen_keys = {r[-1] for r in pending}
         batch = [j for j in batch if not (j["key"] in seen_keys or seen_keys.add(j["key"]))]
-        rows = pending + [to_row(j, found_iso) for j in batch]
+        # Dec 27 2026: data center technician jobs (j["_dc"]) go to the C.DC_TAB tab (+ All Jobs); the rest to the day tab
+        dc_rows = [to_row(j, found_iso) for j in batch if j.get("_dc")]
+        rows = pending + [to_row(j, found_iso) for j in batch if not j.get("_dc")]
         try:
-            res = post_sheet(env, {"tab": tab, "rows": rows})
+            res = post_sheet(env, {"tab": tab, "rows": rows}) if rows else {}
+            if dc_rows:
+                res_dc = post_sheet(env, {"tab": C.DC_TAB, "rows": dc_rows})
+                print(f"  sheet: {len(dc_rows)} data center row(s) -> tab '{C.DC_TAB}' ({len(res_dc.get('addedAll') or [])} written)")
+                res = res or res_dc
             sheet_url = res.get("url", sheet_url) + (f"#gid={res.get('dayTabGid')}" if res.get("dayTabGid") else "")
             reg.kv_set("sheet_url", sheet_url)
             for j in batch:
@@ -380,8 +598,8 @@ def main():
             # addedAll can be short if a slow first attempt already wrote the rows and the retry found them
             print(f"  sheet: {len(rows)} rows delivered ({len(res.get('addedAll') or [])} written by the final attempt)")
         except Exception as e:
-            reg.kv_set("pending_rows", rows)
-            print(f"  sheet unreachable, {len(rows)} rows queued for next run: {e}")
+            reg.kv_set("pending_rows", rows + dc_rows)       # appendNew skips keys already written, so a re-send is safe
+            print(f"  sheet unreachable, {len(rows) + len(dc_rows)} rows queued for next run: {e}")
     reg.commit()
     sheet_url = sheet_url or reg.kv_get("sheet_url", "")
 

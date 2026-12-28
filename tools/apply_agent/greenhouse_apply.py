@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "jobs_v2"))
 sys.path.insert(0, os.path.join(ROOT, "tools", "apply_agent"))
 import yaml  # noqa: E402
 
-HOME = os.path.expanduser(r"~\job_agent")
+HOME = r"C:/Users/<you>\job_agent"
 SHOTS = os.path.join(ROOT, ".tmp", "shots")
 
 PROFILE = yaml.safe_load(open(os.path.join(ROOT, "tools", "jobs_v2", "applicant_profile.yaml"), encoding="utf-8"))
@@ -34,6 +34,7 @@ PR = PROFILE["preferences"]
 VD = PROFILE["voluntary_disclosures"]
 DF = PROFILE["defaults"]
 
+import sponsor_answer  # noqa: E402
 YES, NO = "Yes", "No"
 
 RULES = [
@@ -52,7 +53,7 @@ RULES = [
     (r" city ", ID["city"]),
     (r"location|city,\s*state", f"{ID['city']}, {ID['state']}"),
     (r"postal|zip", ID["zip"]),
-    (r"state|province", ID.get("state_full") or ID["state"]),
+    (r"state|province", "Virginia"),
     (r"country", "United States"),
     (r"sponsor", NO),
     (r"authorized to work|legally (authorized|eligible)|eligible to work|work authorization", YES),
@@ -102,6 +103,8 @@ def best_option(answer, options):
 def answer_for_label(label_text):
     for rx, ans in RULES:
         if re.search(rx, label_text, re.I):
+            if rx == r"sponsor":
+                ans = sponsor_answer.answer(ans, label_text)     # Dec 16: Yes for jobs from H-1B sponsors, else unchanged
             return ans
     return None
 
@@ -151,7 +154,7 @@ class GreenhouseApplicant:
         # Location
         if p.locator("#job_application_location, input[id*='location']").count():
             loc_input = p.locator("#job_application_location, input[id*='location']").first
-            loc_input.fill(f"{ID['city']}, {ID['state']}, United States")
+            loc_input.fill(f"{ID['city']}, VA, United States")
             self.wait(1000)
             # Greenhouse often has autocomplete dropdown for location
             if p.locator(".ui-autocomplete li, [id*='autocomplete'] li").count():

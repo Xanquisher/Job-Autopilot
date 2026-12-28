@@ -45,6 +45,31 @@ SKIP_SUBJECT = re.compile(r"verif|security code|login code|sign in to|passkey|wi
                           r"new account|account (created|registration)|welcome to|job alert|new jobs|jobs (for|like) you|"
                           r"recommended|share request|accepted your invitation|newsletter|webinar|📋|⚡|🔔|📊|📬", re.I)
 
+# Primary-only rule (Dec 16 2026): read EVERY mail in Gmail's Primary tab, whoever sent it; skip only the
+# Promotions / Social / Updates / Forums tabs. Read-only: nothing in the inbox is deleted, archived or labelled.
+# Switch back to the old sender/subject filters: create tools/jobs_v2/primary_only_off.flag
+NON_PRIMARY = "(category:promotions OR category:social OR category:updates OR category:forums)"
+PRIMARY_OFF = os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "primary_only_off.flag"))
+
+
+def non_primary_nums(M, since):
+    """IMAP sequence numbers (as bytes) of mails in the four non-Primary tabs, via a read-only Gmail search."""
+    try:
+        _, d = M.search(None, "X-GM-RAW", f'"{NON_PRIMARY} after:{since}"')
+        return set(d[0].split())
+    except Exception as e:
+        print(f"  category search failed ({e}); falling back to the old sender/subject filters")
+        return None
+
+
+def part(resp):
+    """The (header/body bytes) of an IMAP fetch reply, or None when Gmail answers with a bare status."""
+    for x in resp or []:
+        if isinstance(x, tuple) and len(x) > 1 and isinstance(x[1], (bytes, bytearray)):
+            return x[1]
+    return None
+
+
 TYPES = ["confirmation", "interview", "assessment", "rejection", "action_needed", "recruiter_message", "offer", "other"]
 # action_needed adds a note only: it doesn't prove he applied (e.g. "opt in to SMS", "finish your draft")
 STATUS_FOR = {"confirmation": "Applied", "assessment": "Applied",
@@ -202,20 +227,27 @@ def main():
     M.select('"[Gmail]/All Mail"', readonly=True)
     since = (datetime.now() - timedelta(days=args.days)).strftime("%d-%b-%Y")
     _, data = M.search(None, f"(SINCE {since})")
-    alerts, done, unavailable = [], 0, 0
+    skip_nums = None if PRIMARY_OFF else non_primary_nums(M, (datetime.now() - timedelta(days=args.days)).strftime("%Y/%m/%d"))
+    alerts, done, unavailable, skipped_tab = [], 0, 0, 0
     for num in data[0].split():
+        if skip_nums is not None and num in skip_nums:
+            skipped_tab += 1
+            continue
         try:
             _, hdr = M.fetch(num, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM SUBJECT DATE LIST-UNSUBSCRIBE)])")
         except (imaplib.IMAP4.abort, OSError) as e:
             print(f"  Gmail connection dropped ({e}); the rest will be read next run")
             break
-        h = email.message_from_bytes(hdr[0][1])
+        raw = part(hdr)
+        if raw is None:
+            continue
+        h = email.message_from_bytes(raw)
         mid = (h["Message-ID"] or f"{h['From']}|{h['Date']}").strip()
         sender, subject = dec(h["From"]), dec(h["Subject"]).replace("\n", " ").strip()
         if not args.reprocess and reg.db.execute("SELECT 1 FROM emails WHERE mid=?", (mid,)).fetchone():
             continue
-        if (SKIP_FROM.search(sender) or SKIP_SUBJECT.search(subject)
-                or env["ALERT_GMAIL_ADDRESS"].lower() in sender.lower()):
+        own = env["ALERT_GMAIL_ADDRESS"].lower() in sender.lower()     # the system's own mails to this inbox
+        if own or (skip_nums is None and (SKIP_FROM.search(sender) or SKIP_SUBJECT.search(subject))):
             continue
         try:
             received = email.utils.parsedate_to_datetime(h["Date"]).astimezone(ET)
@@ -226,7 +258,10 @@ def main():
         except (imaplib.IMAP4.abort, OSError) as e:
             print(f"  Gmail connection dropped ({e}); the rest will be read next run")
             break
-        body = body_text(email.message_from_bytes(full[0][1]))
+        raw = part(full)
+        if raw is None:
+            continue
+        body = body_text(email.message_from_bytes(raw))
         res, meta = classify(env, sender, subject, body, bulk=bool(h["List-Unsubscribe"]))
         if res is None:
             unavailable += 1      # every private provider busy: leave unprocessed, retry next run
@@ -260,6 +295,7 @@ def main():
         M.logout()
     except Exception:
         pass
+    print(f"  skipped {skipped_tab} mail(s) in Promotions/Social/Updates/Forums (Primary-only rule)")
     print(f"  processed {done} email(s); {len(alerts)} important; {unavailable} left for next run (AI busy)")
 
     if alerts and not args.dry_run and env.get("V2_EMAIL_ALERTS") == "1":

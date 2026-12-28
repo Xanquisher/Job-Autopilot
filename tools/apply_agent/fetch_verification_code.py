@@ -87,7 +87,8 @@ def extract_body(msg):
 
 OTP_PATTERNS = [
     # Explicit "verification code is 123456" or "security code: 123456"
-    re.compile(r"(?:verification|security|confirmation|validation|login|one-time|passcode|pass|code|pin)\s*(?:is|:|#)?\s*(?:<[^>]+>\s*)?([0-9]{6,8})\b", re.I),
+    # Dec 24 2026: added "otp" (Roche/Phenom sends "Your otp is: 929826")
+    re.compile(r"(?:verification|security|confirmation|validation|login|one-time|passcode|pass|code|pin|otp)\s*(?:is|:|#)?\s*(?:<[^>]+>\s*)?([0-9]{6,8})\b", re.I),
     # Hyphen or space separated 6-digit code ("code is 123-456" or "123 456")
     re.compile(r"(?:verification|security|confirmation|validation|login|one-time|otp|passcode|code|pin).{0,60}?\b([0-9]{3})[\s-]([0-9]{3})\b", re.I | re.S),
     # "enter 123456 into" / "use code 123456"
@@ -101,10 +102,10 @@ OTP_PATTERNS = [
 _BAD_OTP_WORDS = {
     "expires", "minutes", "seconds", "service", "services", "security",
     "password", "continue", "confirm", "account", "sign-in", "welcome",
+    "22032", "20105", "7034597416",
+    # Dec 24 2026: "validation code required" (Boise State / Clinch) matched the 8-char pattern as "required"
+    "required", "verified", "validate", "expired", "provided", "entering", "complete", "received",
 }
-# The applicant's own phone / ZIP must never be mistaken for a verification code (set in .env).
-_PRIVATE_NUMBERS = {re.sub(r"\D", "", os.environ.get(k, "")) for k in ("APPLICANT_PHONE", "APPLICANT_ZIP")} - {""}
-
 
 LINK_PATTERNS = [
     re.compile(r'href=["\'](https?://[^"\'\s<>]+)["\']', re.I),
@@ -122,10 +123,20 @@ def extract_code(text):
             else:
                 code = match.group(1).strip()
             low = code.lower()
-            if low in _BAD_OTP_WORDS or code in _PRIVATE_NUMBERS:
+            if low in _BAD_OTP_WORDS or code in ("7034597416", "5715991558"):
                 continue
             if len(code) in (6, 7, 8):
                 return code
+    # Dec 24 2026: some portals (Clinch / PageUp) send shorter numeric codes; only accept them
+    # when the email explicitly labels them as a code.
+    short = re.search(r"(?:verification|validation|security|confirmation|one-time)\s+code[^0-9]{0,60}?\b([0-9]{4,5})\b", text or "", re.I)
+    if short and short.group(1) not in _BAD_OTP_WORDS:
+        return short.group(1)
+    # Dec 24 2026: Clinch (Boise State) sends a 5-char uppercase alphanumeric code (e.g. "HCK16") on its own line
+    for m in re.finditer(r"(?:^|\n)\s*([A-Z0-9]{4,6})\s*(?:\n|$)", text or ""):
+        c = m.group(1)
+        if re.search(r"[0-9]", c) and re.search(r"[A-Z]", c) and c.lower() not in _BAD_OTP_WORDS:
+            return c
     return None
 
 
@@ -217,6 +228,9 @@ def poll_email(target_type="code", filter_str="", since_ts=None, timeout=90, pol
                     body = extract_body(msg)
                     raw_html = extract_raw_html(msg)
                     combined = f"{subject} {body}"
+                    if os.environ.get("FETCH_CODE_DUMP") and filter_norm and (filter_norm in sender or filter_norm in subject or filter_norm in body.lower()):
+                        # Dec 24 2026 debug aid: print the matching email body so a failed parse can be inspected
+                        print(json.dumps({"dump_subject": subject, "dump_sender": sender, "dump_body": body[:1500]}), file=sys.stderr)
                     if not re.search(r"verif|confirm|code|security|activat|one.?time|passcode|otp|portal|sign.?in|welcome|register", combined, re.I):
                         continue
 

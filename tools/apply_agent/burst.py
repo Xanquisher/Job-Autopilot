@@ -12,8 +12,8 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LOG = os.path.expanduser(r"~\job_agent\logs\run_apply.log")
-LOCK = os.path.expanduser(r"~\job_agent\queue\run.lock")
+LOG = r"C:/Users/<you>\job_agent\logs\run_apply.log"
+LOCK = r"C:/Users/<you>\job_agent\queue\run.lock"
 PASSES = [["--easy-only", "--limit", "40"], ["--workday-only", "--all-roles", "--limit", "15"],
           ["--generic-only", "--limit", "20"]]
 
@@ -29,6 +29,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--max-passes", type=int, default=20)
     a = ap.parse_args()
+    if os.environ.get("APPLY_MAIN_ONLY") == "1":     # Dec 12 2026: the script lanes cannot use the main profile
+        print("main-profile mode: burst (script lanes) is off")
+        return
     idle = 0
     for n in range(a.max_passes):
         before = applied_count()

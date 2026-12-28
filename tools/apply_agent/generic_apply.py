@@ -19,6 +19,7 @@ the application was received. Pages that ask for an account get one (same e-mail
 """
 
 import argparse
+import chrome_main  # noqa: E402  (Dec 12 2026: main-profile attach, see chrome_main.py)
 
 import json
 
@@ -522,27 +523,6 @@ def save_stuck_case(page, url, why):
 
 
 
-def date_answer(q, nearby_text):
-    """Answer a date field from the profile. applicant_profile.yaml may hold
-    date_answers: [{match: [keywords seen near the field], start: MM/DD/YYYY, end: MM/DD/YYYY}]
-    (one entry per school or job) and preferences.earliest_start_date as the default."""
-    prof = {}
-    try:
-        import yaml
-        prof = yaml.safe_load(open(os.path.join(ROOT, "tools", "jobs_v2", "applicant_profile.yaml"), encoding="utf-8")) or {}
-    except Exception:
-        pass
-    default = str((prof.get("preferences") or {}).get("earliest_start_date") or "")
-    if re.search(r"available|earliest|start.*work|notice|desired|target", q, re.I):
-        return default
-    kind = "end" if re.search(r"end|graduat|to\b", q, re.I) else "start" if re.search(r"start|from|begin", q, re.I) else None
-    for e in prof.get("date_answers") or []:
-        if kind and any(str(k).lower() in nearby_text for k in e.get("match", [])):
-            return str(e.get(kind) or default)
-    return default
-
-
-
 class Gen(W.Applicant):
 
     """Reuses Applicant.answer_for (rules -> free model -> unanswered) on arbitrary pages."""
@@ -915,7 +895,57 @@ class Gen(W.Applicant):
 
                         nearby_text = " ".join([fld.get("label", "") + " " + str(fld.get("value", "")) for fld in nearby]).lower()
 
-                        dt_ans = date_answer(q, nearby_text)
+                        if re.search(r"available|earliest|start.*work|notice|desired|target", q, re.I):
+
+                            dt_ans = "11/16/2026"
+
+                        elif re.search(r"end|graduat|to\b", q, re.I):
+
+                            if "pune" in nearby_text or "2017" in nearby_text or "civil" in nearby_text or "b.e" in nearby_text:
+
+                                dt_ans = "05/01/2017"
+
+                            elif "mason" in nearby_text or "m.s" in nearby_text:
+
+                                dt_ans = "12/01/2025"
+
+                            elif "pvm" in nearby_text:
+
+                                dt_ans = "10/31/2020"
+
+                            elif "mahindra" in nearby_text:
+
+                                dt_ans = "07/31/2023"
+
+                            else:
+
+                                dt_ans = "12/01/2025"
+
+                        elif re.search(r"start|from|begin", q, re.I):
+
+                            if "pune" in nearby_text or "2017" in nearby_text or "civil" in nearby_text or "b.e" in nearby_text:
+
+                                dt_ans = "08/01/2013"
+
+                            elif "mason" in nearby_text or "m.s" in nearby_text:
+
+                                dt_ans = "08/21/2023"
+
+                            elif "pvm" in nearby_text:
+
+                                dt_ans = "11/01/2017"
+
+                            elif "mahindra" in nearby_text:
+
+                                dt_ans = "12/01/2021"
+
+                            else:
+
+                                dt_ans = "08/21/2023"
+
+                        else:
+
+                            dt_ans = "11/16/2026"
 
                         if f["type"] == "date":
 
@@ -933,13 +963,13 @@ class Gen(W.Applicant):
 
                     if not ans and f["type"] == "email":
 
-                        ans = os.environ.get("JOB_EMAIL", "")
+                        ans = "<ALERT_GMAIL_ADDRESS>"
 
                     if ans:
 
                         if re.search(r"weeks|offer", str(ans), re.I) and is_date_field:
 
-                            ans = date_answer("available to start", "")
+                            ans = "11/16/2026"
 
                         self.set_text(f, "" if ans == "CHECK" else ans)
 
@@ -1179,14 +1209,25 @@ class Gen(W.Applicant):
 
 
 
-def has_captcha(page):
+def _captcha_frame_showing(frame):
+    """Dec 5 2026: hCaptcha/reCAPTCHA keep invisible iframes parked off-screen (y ~ -9999) on pages that are only normal forms.
+    Count a captcha frame only when its iframe is really on screen; if that cannot be told, assume it is showing."""
+    try:
+        el = frame.frame_element()
+        bb = el.bounding_box()
+        return bool(el.is_visible() and bb and bb["y"] > -500 and bb["width"] >= 30 and bb["height"] >= 30)
+    except Exception:
+        return True
+
+
+def _has_captcha_raw(page):
     """Detect captcha widgets across all frames and visible page text without attempting bypass."""
     cap_url = re.compile(r"hcaptcha\.com|arkoselabs|funcaptcha|challenges\.cloudflare\.com|awswaf|recaptcha/api2/bframe", re.I)
     cap_txt = re.compile(r"let'?s confirm you are human|protected by hcaptcha|verify you are human|drag the correct item|fits the pattern|drag the slider|are you a robot|i am not a robot|i'm not a robot|complete the security check|access is temporarily restricted|unusual activity from your device", re.I)
     for f in page.frames:
         if f.is_detached():
             continue
-        if cap_url.search(f.url or ""):
+        if cap_url.search(f.url or "") and _captcha_frame_showing(f):
             return True
         try:
             if cap_txt.search((f.inner_text("body") or "").lower()):
@@ -1198,6 +1239,45 @@ def has_captcha(page):
             return True
     except Exception:
         pass
+    return False
+
+
+ASSIST = os.environ.get("APPLY_ASSIST") == "1"      # Dec 5 2026: assist mode, the applicant solves the captcha, the script does the rest
+ASSIST_WAIT_MIN = int(os.environ.get("APPLY_ASSIST_WAIT_MIN", "10"))
+
+
+def assist_wait(page):
+    """Assist mode only: if a captcha is showing, bring the window forward and wait for the human to solve it.
+    Returns True once it is gone. Never solves or bypasses anything. Returns False at once when no captcha is
+    showing, when assist mode is off, or when the wait times out."""
+    if not ASSIST or not _has_captcha_raw(page):
+        return False
+    print(f"  >>> CAPTCHA: solve it in the open window (waiting up to {ASSIST_WAIT_MIN} min)", flush=True)
+    try:
+        page.bring_to_front()
+    except Exception:
+        pass
+    try:
+        import winsound
+        winsound.Beep(1000, 300)
+    except Exception:
+        pass
+    for _ in range(ASSIST_WAIT_MIN * 30):
+        page.wait_for_timeout(2000)
+        try:
+            if not _has_captcha_raw(page):
+                page.wait_for_timeout(1500)
+                if not _has_captcha_raw(page):
+                    print("  >>> captcha cleared, continuing", flush=True)
+                    return True
+        except Exception:
+            return True
+    return False
+
+
+def has_captcha(page):
+    if _has_captcha_raw(page):
+        return not assist_wait(page)
     return False
 
 
@@ -1623,7 +1703,7 @@ def fix_phone(page):
                 el.click()
                 el.press("Control+a")
                 el.press("Delete")
-                el.press_sequentially(re.sub(r"\D", "", os.environ.get("APPLICANT_PHONE", "")), delay=40)
+                el.press_sequentially("7034597416", delay=40)
                 el.press("Tab")
         except Exception:
             pass
@@ -1759,9 +1839,9 @@ def account_wall(page, user, pw, e, host, acct_k=None):
 
                 el.fill(pw)
 
-        for sel, val in (('input[name*="first" i], input[id*="first" i], input[placeholder*="first" i], input[name*="fname" i], input[id*="fname" i]', os.environ.get("APPLICANT_FIRST_NAME", "")),
+        for sel, val in (('input[name*="first" i], input[id*="first" i], input[placeholder*="first" i], input[name*="fname" i], input[id*="fname" i]', "the applicant"),
 
-                         ('input[name*="last" i], input[id*="last" i], input[placeholder*="last" i], input[name*="lname" i], input[id*="lname" i]', os.environ.get("APPLICANT_LAST_NAME", ""))):
+                         ('input[name*="last" i], input[id*="last" i], input[placeholder*="last" i], input[name*="lname" i], input[id*="lname" i]', "<last-name>")):
 
             for el in _vis(page, sel):
 
@@ -2097,6 +2177,24 @@ def run_workday_subprocess(wd_url, resume, jd="", dry=True, headless=False):
 
 
 
+def short_resume_name(path, limit=50):
+    """Forms like Paylocity/ADP reject 'File name cannot exceed 50 characters'. If the PDF name is longer, upload a copy
+    with a short name in the same folder (cover letters are looked up next to the resume). Same content, short name."""
+    try:
+        import hashlib, shutil
+        base = os.path.basename(path)
+        if len(base) <= limit or not os.path.exists(path):
+            return path
+        ext = os.path.splitext(base)[1]
+        h = hashlib.md5(base.encode()).hexdigest()[:6]
+        short = os.path.join(os.path.dirname(path), "Applicant_Name_Resume_" + h + ext)
+        if not os.path.exists(short):
+            shutil.copyfile(path, short)
+        return short
+    except Exception:
+        return path
+
+
 def apply(url, resume, jd="", dry=True, headless=False):
 
     if re.search(r"myworkday(jobs|site)\.com", url, re.I):
@@ -2104,6 +2202,8 @@ def apply(url, resume, jd="", dry=True, headless=False):
         return run_workday_subprocess(url, resume, jd, dry, headless)
 
     from playwright.sync_api import sync_playwright
+
+    resume = short_resume_name(resume)  # Dec 16 2026: some forms reject file names over 50 chars
 
     e = env()
 
@@ -2123,7 +2223,7 @@ def apply(url, resume, jd="", dry=True, headless=False):
 
     with sync_playwright() as pwr:
 
-        ctx = pwr.chromium.launch_persistent_context(os.environ.get("APPLY_PROFILE_DIR") or os.path.join(HOME, "signup_profile"), headless=headless,
+        ctx = chrome_main.persistent(pwr, os.environ.get("APPLY_PROFILE_DIR") or os.path.join(HOME, "signup_profile"), headless=(headless or os.environ.get("APPLY_HEADLESS") == "1"), args=([f"--window-position={os.environ['APPLY_WINDOW_POS']}"] if os.environ.get("APPLY_WINDOW_POS") else []),
 
                                                      viewport={"width": 1280, "height": 950})
 
@@ -2706,7 +2806,7 @@ def apply(url, resume, jd="", dry=True, headless=False):
                         _cap = page.inner_text("body").lower()
                     except Exception:
                         _cap = ""
-                    if re.search(r"drag the correct item|fits the pattern|captcha|verify you are human|i am not a robot|i'm not a robot", _cap):
+                    if re.search(r"drag the correct item|fits the pattern|captcha|verify you are human|i am not a robot|i'm not a robot", _cap) and not assist_wait(page):
                         raise W.Stuck("captcha blocks the form")
 
                 if seen[sig] > 3:
@@ -2785,7 +2885,7 @@ def apply(url, resume, jd="", dry=True, headless=False):
 
                 if not pick:
 
-                    if has_captcha(page) or re.search(r"captcha|verify you are human|drag the|select all", low):
+                    if has_captcha(page) or (re.search(r"captcha|verify you are human|drag the|select all", low) and not assist_wait(page)):
 
                         raise W.Stuck("captcha blocks the form")
 
@@ -2837,7 +2937,7 @@ def apply(url, resume, jd="", dry=True, headless=False):
 
                         page.wait_for_timeout(3000)
 
-                    if re.search(r"captcha|verify you are human", low) and not re.search(DONE, low):
+                    if re.search(r"captcha|verify you are human", low) and not re.search(DONE, low) and not assist_wait(page):
 
                         raise W.Stuck("captcha blocks the submit")
 

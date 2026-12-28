@@ -10,10 +10,11 @@
  *
  * Setup: Extensions → Apps Script → paste this file → Deploy → New deployment → Web app
  *        (Execute as: Me, Who has access: Anyone) → copy the /exec URL.
- * The SECRET below must match SHEET_WEBHOOK_SECRET in .env.
+ * The secret is NOT in this file (Dec 16 2026): Apps Script -> Project Settings -> Script Properties -> property
+ * SHEET_V2_WEBHOOK_SECRET, value = SHEET_V2_WEBHOOK_SECRET from the .env. Pasting this file never changes it.
  */
 
-const SECRET = '__SECRET__';
+const SECRET = PropertiesService.getScriptProperties().getProperty('SHEET_V2_WEBHOOK_SECRET') || '';   // never hard-code it here
 const MAX_DAY_TABS = 45;
 const HEADERS = [
   '#', 'Job Title', 'Company', 'My Status', 'Location', 'Salary', 'Job Type', 'Posted (ET)', 'Posted Ago', 'Apply Link', 'Resume',
@@ -40,10 +41,77 @@ const STATUSES = ['To apply', 'Applied', 'Skipped', 'Interview', 'Rejected', 'Of
 // Jobs at employers with H-1B filings (DOL LCA data) or cap-exempt employers, newest posted first
 const SPONSOR_TAB = 'H-1B Sponsors';
 const SPONSOR_RE = /^(CAP-EXEMPT|Sponsors)/;
+// High Pay tabs (Dec 12 2026): real rows like H-1B Sponsors. Stated pay > $45/hr or > $90K (top of range), posted in the last 21 days.
+// Dec 16 2026: the plain 'High Pay' tab was removed; only Sponsor + High Pay is kept.
+const PAY_TABS = [{ name: 'Sponsor + High Pay', sponsor: true }];
+// Tabs pinned at the front, in this order; new day tabs always go right after them.
+// Dec 20 2026 (the applicant): 'Cap Exempt' tab = real rows for H-1B cap-exempt employers (label starts with CAP-EXEMPT: universities,
+// affiliated nonprofits, research orgs; see h1b.py cap_exempt) in networking / IT support / data center / infrastructure roles,
+// posted in the last PAY_DAYS days. Same columns as the other tabs. Backfilled once by hand; kept filled by syncCapTab below.
+const CAP_TAB = 'Cap Exempt';
+const CAP_RE = /^CAP-EXEMPT/;
+const CAP_ROLE = /network|\bnoc\b|wireless|telecom|voip|unified comm|it support|help ?desk|desktop|end[- ]user|technician|data ?cent(er|re)|infrastructure|system(s)? (admin|engineer|analyst|support|technician)|sysadmin|server|cloud|firewall|security (admin|engineer|analyst)|\bit (admin|specialist|analyst|engineer)|support (specialist|analyst|engineer)|computing|linux|windows/i;
+const DC_TAB = 'Data Center';   // Dec 27 2026: data center technician jobs (run.py data center path) land here + All Jobs
+const PINNED_TABS = ['All Jobs', SPONSOR_TAB, 'Sponsor + High Pay', CAP_TAB, DC_TAB];
+const PAY_DAYS = 21;
+// Port of pay.py top_pay/is_high, applied to the Salary cell
+function payHigh(text) {
+  const t = String(text || '');
+  const AMT = /\$\s?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*([kK])?\b(?!\s*(?:m\b|mm\b|million|billion|b\b))/g;
+  const HOUR = /per hour|\/\s?h(ou)?r|an hour|hourly|\bhr\b|per hr/i;
+  const YEAR = /per year|\/\s?y(ea)?r|a year|annual|salary|base pay|base comp|pay range|compensation range|\bOTE\b|yearly/i;
+  const NOISE = /bonus|stipend|equity|stock|rsu|revenue|funding|raised|budget|insurance|reimburse|tuition|relocation|signing|referral|401|match|allowance|per diem|per day|per week|per month|in assets|valuation/i;
+  let a = 0, h = 0, m;
+  while ((m = AMT.exec(t)) !== null) {
+    let v = parseFloat(m[1].replace(/,/g, ''));
+    if (m[2]) v *= 1000;
+    const end = m.index + m[0].length;
+    const after = t.slice(end, end + 45), before = t.slice(Math.max(0, m.index - 45), m.index);
+    if (NOISE.test(after.slice(0, 14)) || NOISE.test(before.slice(-14))) continue;
+    const near = before + after;
+    let kind;
+    if (HOUR.test(near)) kind = 'hour'; else if (YEAR.test(near) || v >= 20000) kind = 'year'; else continue;
+    if (kind === 'hour' && !(v >= 8 && v <= 400)) continue;
+    if (kind === 'year' && !(v >= 20000 && v <= 1500000)) continue;
+    if (kind === 'year') a = Math.max(a, v); else h = Math.max(h, v);
+  }
+  return h > 45 || a > 90000;
+}
+function payWanted(r, sponsorOnly) {
+  if (!payHigh(r[COL['Salary'] - 1])) return false;
+  if (sponsorOnly && !SPONSOR_RE.test(String(r[COL['H1B Sponsor'] - 1]))) return false;
+  const d = r[COL['Posted (ET)'] - 1] || r[COL['Found (ET)'] - 1];
+  const t = d ? new Date(d).getTime() : NaN;
+  return isNaN(t) || t >= Date.now() - PAY_DAYS * 86400000;
+}
+function capWanted(r) {
+  if (!CAP_RE.test(String(r[COL['H1B Sponsor'] - 1])) || !CAP_ROLE.test(String(r[COL['Job Title'] - 1]))) return false;
+  const d = r[COL['Posted (ET)'] - 1] || r[COL['Found (ET)'] - 1];
+  const t = d ? new Date(d).getTime() : NaN;
+  return isNaN(t) || t >= Date.now() - PAY_DAYS * 86400000;
+}
+/** Add the matching rows to the Cap Exempt tab if it exists (skips keys already there); newest first. */
+function syncCapTab(ss, rows) {
+  const sh = ss.getSheetByName(CAP_TAB);
+  if (!sh) return 0;
+  const added = appendNew(sh, rows.filter(capWanted)).length;
+  sortBy(sh, COL['Posted (ET)'], false);
+  return added;
+}
+/** Add the matching rows to each pay tab (skips keys already there) and keep it newest-first. */
+function syncPayTabs(ss, rows) {
+  PAY_TABS.forEach(t => {
+    const sh = ss.getSheetByName(t.name);
+    if (!sh) return;
+    appendNew(sh, rows.filter(r => payWanted(r, t.sponsor)));
+    sortBy(sh, COL['Posted (ET)'], false);
+  });
+}
 const DAY_TAB_RE = /^[A-Z][a-z]{2} \d{1,2}$/;   // e.g. 'Oct 11'; only these are pruned
 
 function doPost(e) {
   const req = JSON.parse(e.postData.contents);
+  if (!SECRET) return out({ ok: false, error: 'secret not set in Script Properties' });
   if (req.secret !== SECRET) return out({ ok: false, error: 'bad secret' });
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -54,7 +122,8 @@ function doPost(e) {
     ensureResumeColumn(ss);
     if (req.rows) req.rows = req.rows.map(r => r.length === HEADERS.length - 1
       ? r.slice(0, COL['Resume'] - 1).concat([''], r.slice(COL['Resume'] - 1)) : r);
-    if (req.action === 'ping') return out({ ok: true, url: ss.getUrl(), version: '2026-11-03 header-repair' });
+    if (req.action === 'ping') return out({ ok: true, url: ss.getUrl(), version: '2026-12-27 save-status' });
+    if (req.action === 'save_status') return out(Object.assign({ ok: true }, saveStatus(req)));   // Dec 27 2026: status text file on Drive
     if (req.action === 'repair_tab') { const t = ss.getSheetByName(req.tab); if (!t) return out({ ok: false, error: 'no tab ' + req.tab }); ensureSheet(ss, req.tab, 0); sortBy(t, COL['Fit Score'], false); return out({ ok: true }); }
     if (req.action === 'migrate') return out({ ok: true, report: migrateLayout(ss) });
     if (req.action === 'normalize_rows') return out({ ok: true, report: normalizeRows(ss) });
@@ -64,6 +133,9 @@ function doPost(e) {
     if (req.action === 'h1b_sync') return out({ ok: true, report: h1bSync(ss, req.updates || {}) });
     if (req.action === 'set_status') {  // {key, status, note}: update every tab; never downgrades a status
       return out({ ok: true, updated: setStatus(ss, req.key, req.status, req.note, req.force, req.remove_note) });
+    }
+    if (req.action === 'set_description') {  // {key, description}: fill the Job Description cell on every tab, only when empty or short
+      return out({ ok: true, updated: setDescription(ss, req.key, req.description) });
     }
     if (req.action === 'keys') {  // cheap: just the Key column of All Jobs
       const sh = ss.getSheetByName('All Jobs');
@@ -85,9 +157,10 @@ function doPost(e) {
     // Unknown action or no target tab: refuse instead of creating a stray tab
     if (req.action) return out({ ok: false, error: 'unknown action ' + req.action + ' (old script version deployed?)' });
     if (!req.tab) return out({ ok: false, error: 'missing tab' });
-    const VERSION = '2026-11-03 header-repair';
+    const VERSION = '2026-12-27 save-status';
     const all = ensureSheet(ss, 'All Jobs', 0);
-    const day = ensureSheet(ss, req.tab, ss.getSheetByName(SPONSOR_TAB) ? 2 : 1);
+    const day = ensureSheet(ss, req.tab, PINNED_TABS.filter(n => ss.getSheetByName(n)).length);   // new day tabs go right after the pinned tabs
+    pinTabs(ss);
     const rows = req.rows || [];
     const addedAll = appendNew(all, rows);
     // Each job lives on exactly one day tab: the day it was first found
@@ -100,6 +173,8 @@ function doPost(e) {
       appendNew(sp, rows.filter(r => newSet.has(r[COL['Key'] - 1]) && SPONSOR_RE.test(String(r[COL['H1B Sponsor'] - 1]))));
       sortBy(sp, COL['Posted (ET)'], false);
     }
+    syncPayTabs(ss, rows.filter(r => newSet.has(r[COL['Key'] - 1])));
+    syncCapTab(ss, rows.filter(r => newSet.has(r[COL['Key'] - 1])));
     pruneDayTabs(ss);
     return out({ ok: true, url: ss.getUrl(), dayTabGid: day.getSheetId(), addedAll: addedAll, addedDay: addedDay.length });
   } finally {
@@ -125,6 +200,21 @@ function deleteRows(ss, match, arg) {
 const STATUS_RANK = { '': 0, 'To apply': 1, 'Skipped': 2, 'Applied': 3, 'Rejected': 4, 'Interview': 5, 'Offer': 6 };
 
 // force: set the status even if lower (used to correct a misread email); remove_note: drop note lines containing it
+function setDescription(ss, key, desc) {
+  let n = 0;
+  ss.getSheets().forEach(sh => {
+    const last = sh.getLastRow();
+    if (last < 2 || sh.getRange(1, COL['Key']).getValue() !== 'Key') return;
+    const keys = sh.getRange(2, COL['Key'], last - 1, 1).getValues();
+    for (let i = 0; i < keys.length; i++) {
+      if (keys[i][0] !== key) continue;
+      const cell = sh.getRange(i + 2, COL['Job Description']);
+      if (String(cell.getValue() || '').length < 400) { cell.setValue(String(desc || '').slice(0, 3000)); n++; }
+    }
+  });
+  return n;
+}
+
 function setStatus(ss, key, status, note, force, removeNote) {
   let n = 0;
   ss.getSheets().forEach(sh => {
@@ -222,6 +312,20 @@ function h1bSync(ss, updates) {
     report.push(SPONSOR_TAB + ': ' + appendNew(sp, rows).length + ' added of ' + rows.length + ' qualifying');
   }
   sortBy(sp, COL['Posted (ET)'], false);
+  if (last >= 2) {
+    const range = all.getRange(2, 1, last - 1, HEADERS.length);
+    const vals = range.getValues(), forms = range.getFormulas();
+    const rows = vals.map((r, i) => r.map((v, j) => forms[i][j] || v));
+    PAY_TABS.forEach(t => {
+      const sh = ss.getSheetByName(t.name);
+      if (!sh) return;
+      const before = keysOf(sh).size;
+      appendNew(sh, rows.filter(r => payWanted(r, t.sponsor)));
+      sortBy(sh, COL['Posted (ET)'], false);
+      report.push(t.name + ': ' + (keysOf(sh).size - before) + ' added');
+    });
+    report.push(CAP_TAB + ': ' + syncCapTab(ss, rows) + ' added');
+  }
   return report;
 }
 
@@ -282,6 +386,18 @@ function saveResume(ss, req) {
   return { pdf_url: pdf.getUrl(), docx_url: docx ? docx.getUrl() : '', updated: n };
 }
 
+/** Dec 27 2026. {name, text}: plain-text status file at the Drive root (tools/apply_agent/system_status.py posts it every
+ *  2 hours). Created once, then overwritten in place so the link never changes. Nothing else is touched. */
+function saveStatus(req) {
+  const name = String(req.name || 'Job System Status').slice(0, 80);
+  const text = String(req.text || '').slice(0, 200000);
+  const it = DriveApp.getRootFolder().getFilesByName(name);
+  let f = null;
+  while (it.hasNext()) { const c = it.next(); if (c.getMimeType() === MimeType.PLAIN_TEXT && !c.isTrashed()) { f = c; break; } }
+  if (f) f.setContent(text); else f = DriveApp.getRootFolder().createFile(name, text, MimeType.PLAIN_TEXT);
+  return { url: f.getUrl(), bytes: text.length };
+}
+
 /** Remove repeated Key rows on every tab (keeps the first; its status = highest of the copies; notes merged). */
 function dedupeKeys(ss, dryRun) {
   const report = [];
@@ -328,6 +444,17 @@ function normalizeRows(ss) {
 
 function out(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/** Put the pinned tabs back at the front in order (a new day tab can never push Sponsor + High Pay out of place). */
+function pinTabs(ss) {
+  let pos = 0;
+  PINNED_TABS.forEach(n => {
+    const sh = ss.getSheetByName(n);
+    if (!sh) return;
+    if (sh.getIndex() !== pos + 1) { ss.setActiveSheet(sh); ss.moveActiveSheet(pos + 1); }
+    pos++;
+  });
 }
 
 function ensureSheet(ss, name, index) {

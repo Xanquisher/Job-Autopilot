@@ -26,7 +26,7 @@ from registry import company_norm
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(HERE, "h1b_data")
-DB_PATH = os.path.join(HERE, "h1b.sqlite")
+DB_PATH = os.environ.get("H1B_DB") or os.path.join(HERE, "h1b.sqlite")   # H1B_DB: test a rebuilt DB without swapping it in
 
 # Network / systems roles: SOC codes plus a title check (many employers file these under 15-1299 or 15-1211)
 NETWORK_SOC = ("15-1241", "15-1244", "15-1231")
@@ -41,7 +41,7 @@ CAP_EXEMPT_NAME = re.compile(
     r"research (institute|foundation|corporation)|national laborator|\bnational lab\b", re.I)
 NOT_CAP_EXEMPT = re.compile(r"college board|university (federal )?credit union|college hunks|staffing", re.I)
 
-COLS = ("CASE_STATUS", "VISA_CLASS", "JOB_TITLE", "SOC_CODE", "EMPLOYER_NAME", "TRADE_NAME_DBA",
+COLS = ("CASE_NUMBER", "CASE_STATUS", "VISA_CLASS", "JOB_TITLE", "SOC_CODE", "EMPLOYER_NAME", "TRADE_NAME_DBA",
         "NAICS_CODE", "NEW_EMPLOYMENT", "PW_WAGE_LEVEL", "WAGE_RATE_OF_PAY_FROM", "WAGE_UNIT_OF_PAY",
         "DECISION_DATE")
 YEARLY = {"Year": 1, "Month": 12, "Bi-Weekly": 26, "Week": 52, "Hour": 2080}
@@ -62,23 +62,33 @@ def _rows(path):
     wb = openpyxl.load_workbook(path, read_only=True)
     it = wb.active.iter_rows(values_only=True)
     head = next(it)
-    idx = {c: head.index(c) for c in COLS}
+    idx = {c: head.index(c) for c in COLS if c in head}      # older files may lack a column (e.g. CASE_NUMBER)
     for r in it:
-        yield {c: r[i] for c, i in idx.items()}
+        yield {c: (r[idx[c]] if c in idx else None) for c in COLS}
     wb.close()
 
 
-def build(files=None):
+def build(files=None, out=None):
+    """Dec 10 2026: reads every quarter in h1b_data (FY2024-FY2026). A case can appear in more than one quarterly
+    file (DOL files are year-to-date for some quarters), so filings are counted once per CASE_NUMBER."""
     files = files or sorted(glob.glob(os.path.join(DATA_DIR, "*.xlsx")))
     if not files:
         sys.exit(f"no .xlsx files in {DATA_DIR}")
+    out = out or DB_PATH
     emp = {}
+    seen_cases = set()
     first = last = None
     for path in files:
-        n = 0
+        n = dup = 0
         for r in _rows(path):
             if r["VISA_CLASS"] != "H-1B" or not str(r["CASE_STATUS"] or "").startswith("Certified"):
                 continue
+            case = str(r["CASE_NUMBER"] or "").strip()
+            if case:
+                if case in seen_cases:
+                    dup += 1
+                    continue
+                seen_cases.add(case)
             name = str(r["EMPLOYER_NAME"] or "").strip()
             cn = company_norm(name)
             if not cn:
@@ -91,8 +101,9 @@ def build(files=None):
             e = emp.setdefault(cn, {"name": name, "aliases": set(), "total": 0, "net": 0, "net_new": 0,
                                     "net_entry": 0, "wages": [], "titles": {}, "naics": str(r["NAICS_CODE"] or "")})
             dba = str(r["TRADE_NAME_DBA"] or "").strip()
-            if dba and company_norm(dba) not in ("", cn):
-                e["aliases"].add(company_norm(dba))
+            for v in name_variants(name) | (name_variants(dba) if dba else set()):
+                if v != cn:
+                    e["aliases"].add(v)
             e["total"] += 1
             if is_network(r["JOB_TITLE"], r["SOC_CODE"]):
                 e["net"] += 1
@@ -106,9 +117,9 @@ def build(files=None):
                         e["wages"].append(w)
                 except (TypeError, ValueError):
                     pass
-        print(f"{os.path.basename(path)}: {n} certified H-1B LCAs", flush=True)
+        print(f"{os.path.basename(path)}: {n} certified H-1B LCAs ({dup} already counted from another file)", flush=True)
 
-    tmp = DB_PATH + ".new"
+    tmp = out + ".new"
     if os.path.exists(tmp):
         os.remove(tmp)
     db = sqlite3.connect(tmp)
@@ -129,7 +140,7 @@ def build(files=None):
     db.execute("INSERT INTO meta VALUES ('files', ?)", (json.dumps([os.path.basename(f) for f in files]),))
     db.commit()
     db.close()
-    os.replace(tmp, DB_PATH)
+    os.replace(tmp, out)
     print(f"{len(emp)} employers, {sum(e['net'] > 0 for e in emp.values())} with network/systems LCAs, data {span}")
 
 
@@ -163,6 +174,27 @@ LEGAL_TAIL = re.compile(
     r"{1,2}")
 
 
+# Dec 10 2026: legal-name wrappers on LCA filings ("The Trustees of the University of Pennsylvania",
+# "Board of Regents of the University of ...", "President and Fellows of Harvard College") and "and" vs "&".
+LEGAL_PREFIX = re.compile(
+    r"^\s*(the\s+)?((trustees|board of (trustees|regents|governors|supervisors|visitors))( of)?|regents( of)?|"
+    r"president and fellows( of)?|rector and visitors( of)?|members( of)?)\s+(the\s+)?", re.I)
+DBA = re.compile(r"\s+(d/?b/?a|doing business as|a/?k/?a)\s+.*$", re.I)
+
+
+def name_variants(name):
+    """Normalized keys a company may be known by: as written, without a legal wrapper or a d/b/a tail,
+    and with "and" written as "&" (both normalize the same way afterwards)."""
+    name = str(name or "")
+    out = set()
+    for n in {name, DBA.sub("", name), LEGAL_PREFIX.sub("", DBA.sub("", name))}:
+        for m in (n, re.sub(r"\s+and\s+", " & ", n, flags=re.I)):
+            cn = company_norm(m)
+            if len(cn) >= 3:
+                out.add(cn)
+    return out
+
+
 def lookup(company):
     """Best matching employer record (dict) or None.
 
@@ -174,9 +206,12 @@ def lookup(company):
     if not db or len(cn) < 2:
         return None
     cn = company_norm(KNOWN_AS.get(cn, "")) or cn
-    cands = list(db.execute("SELECT * FROM employers WHERE cn=?", (cn,)))
-    for a in db.execute("SELECT cn FROM aliases WHERE alias=?", (cn,)):
-        cands += list(db.execute("SELECT * FROM employers WHERE cn=?", (a["cn"],)))
+    keys = {cn} | name_variants(company)
+    cands = []
+    for k in keys:
+        cands += list(db.execute("SELECT * FROM employers WHERE cn=?", (k,)))
+        for a in db.execute("SELECT cn FROM aliases WHERE alias=?", (k,)):
+            cands += list(db.execute("SELECT * FROM employers WHERE cn=?", (a["cn"],)))
     if len(cn) >= 4:
         for row in db.execute("SELECT * FROM employers WHERE cn LIKE ?", (cn[:4] + "%",)):
             o = row["cn"]
@@ -187,8 +222,84 @@ def lookup(company):
     return dict(r) if r else None
 
 
-def label(company):
-    """(text for the H1B Sponsor column, score bonus). Bonus favours employers that can realistically sponsor."""
+# Dec 10 2026: staffing-agency posts are labelled by the end client when the posting names it.
+STAFFING_POSTER = re.compile(
+    r"staffing|recruit|talent|personnel|placement|workforce|search (group|partners)|inspyr|teksystems|robert half|kforce|"
+    r"insight global|aerotek|randstad|adecco|apex systems|cybercoders|jobot|motion recruitment|beacon hill|kelly services|"
+    r"manpower|experis|akkodis|modis|collabera|tek ?ninjas|judge group|actalent|vaco|brooksource|system one|matlen silver|"
+    r"diverse lynx|mindlance|pyramid consulting|russell tobin|yoh\b|hays\b|ciber|softpath|compunnel|kforce", re.I)
+CLIENT_CUE = re.compile(r"\b(our|a|the) client\b|\bon behalf of\b|\bclient (is|name)\b|\bend client\b", re.I)
+NAME = r"([A-Z][A-Za-z0-9&.'\-]*(?:\s+(?:of|and|&|[A-Z][A-Za-z0-9&.'\-]*)){0,4})"
+CLIENT_PATTERNS = [re.compile(p) for p in (
+    r"\b(?:[Oo]ur|[Tt]he|[Aa]) (?:[Cc]lient|[Ee]nd [Cc]lient)(?:\s+is)?[,:]?\s+" + NAME,
+    r"\b[Oo]n behalf of (?:our client,?\s+)?" + NAME,
+    r"\b(?:[Cc]lient|[Ee]nd [Cc]lient|[Cc]ustomer)(?: [Nn]ame)?\s*:\s*" + NAME,
+    NAME + r"\s+will consider (?:qualified )?applicants",
+    NAME + r",? (?:is|are) (?:an equal opportunity|seeking|looking for|hiring)",
+    r"\b(?:on-?site|onsite|work(?:ing)?) (?:at|with|for) " + NAME)]
+NOT_A_CLIENT = {"we", "our", "the", "this", "company", "client", "employer", "equal", "eeo", "applicants", "all",
+                "candidates", "inclusion", "location", "duration", "responsibilities", "qualifications", "you",
+                "rapidly", "growing", "leading", "global", "fortune", "national", "this role", "they", "he", "she"}
+# Dec 11 2026: words that make a "name" generic ("Financial Services Company", "Systems Engineer", "Layer", "Act")
+GENERIC = {"financial", "services", "service", "company", "companies", "systems", "system", "engineer", "engineering",
+           "layer", "act", "technology", "technologies", "solutions", "healthcare", "health", "government", "federal",
+           "agency", "bank", "banking", "insurance", "energy", "utility", "manufacturing", "retail", "client",
+           "customer", "organization", "firm", "team", "group", "partner", "partners", "department", "it", "data",
+           "cloud", "security", "support", "administrator", "analyst", "manager", "director", "enterprise", "project",
+           "program", "major", "large", "top", "industry", "industries", "network", "networks", "infrastructure",
+           "operations", "consulting", "corporation", "corporate", "inc", "llc", "us", "usa", "america", "american",
+           "state", "county", "city", "public", "private", "sector", "hospital", "university", "school", "local",
+           "regional", "international", "worldwide", "fortune", "500", "100", "a", "an", "the", "of", "and", "&",
+           "prime", "premier", "new", "north", "south", "east", "west", "central", "york", "carolina", "dakota",
+           "alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware", "florida",
+           "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana", "maine",
+           "maryland", "massachusetts", "michigan", "minnesota", "mississippi", "missouri", "montana", "nebraska",
+           "nevada", "hampshire", "jersey", "mexico", "ohio", "oklahoma", "oregon", "pennsylvania", "rhode", "island",
+           "tennessee", "texas", "utah", "vermont", "virginia", "washington", "wisconsin", "wyoming", "dc"}
+
+
+def end_client(poster, description):
+    """Name of the employer a staffing agency is hiring for, if the posting names one that has H-1B filings."""
+    d = description or ""
+    if not d or not (STAFFING_POSTER.search(poster or "") or CLIENT_CUE.search(d)):
+        return None
+    own = name_variants(poster)
+    staffing = bool(STAFFING_POSTER.search(poster or ""))
+    for i, pat in enumerate(CLIENT_PATTERNS):
+        if i >= 3 and not staffing:                      # loose patterns only for real staffing agencies
+            continue
+        before_cue = i in (3, 4)                         # "<Name> will consider ..." / "<Name> is seeking ..."
+        for m in pat.finditer(d):
+            text = re.split(r"[.;:!?]\s+", m.group(1))
+            words = (text[-1] if before_cue else text[0]).split()
+            spans = ([words[k:] for k in range(len(words))] if before_cue        # longest name first,
+                     else [words[:n] for n in range(len(words), 0, -1)])        # "Bank of America" before "Bank"
+            for span in spans:
+                if not span:
+                    continue
+                cand = " ".join(span).strip(" .,'&-")
+                cv = name_variants(cand)
+                if cand.lower() in NOT_A_CLIENT or len(company_norm(cand)) < 3 or                         any(c in o or o in c for o in own for c in cv):   # "Apex" or "Systems" is Apex Systems itself
+                    continue
+                if span[-1].lower() in ("of", "and", "&") or span[0].lower() in ("of", "and", "&"):
+                    continue
+                if all(w.lower().strip(".,'") in GENERIC for w in span) or (len(span) == 1 and len(cand) < 4):
+                    continue
+                if lookup(cand):
+                    return cand
+    return None
+
+
+def label(company, description=""):
+    """(text for the H1B Sponsor column, score bonus). Bonus favours employers that can realistically sponsor.
+    description (optional): lets a staffing-agency post be labelled by its named end client."""
+    client = end_client(company, description) if description else None
+    if client:
+        text, bonus = label(client)
+        own_text, own_bonus = label(company)
+        if own_bonus > bonus:                         # the agency itself sponsors more: keep its label, note the client
+            return f"{own_text} (posted for end client {client})", own_bonus
+        return f"{text} (end client {client}, posted by {company})", bonus
     e = lookup(company)
     exempt = cap_exempt(company) or bool(e and e["cap_exempt"])
     if not _conn() or len(company_norm(company)) < 2:
@@ -223,8 +334,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("company", nargs="*")
     ap.add_argument("--build", action="store_true")
+    ap.add_argument("--out", help="with --build: write the DB here instead of replacing the live one")
     a = ap.parse_args()
     if a.build:
-        build()
+        build(out=a.out)
     for c in a.company:
         print(c, "->", label(c), json.dumps(detail(c), default=str))

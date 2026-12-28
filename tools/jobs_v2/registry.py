@@ -48,6 +48,39 @@ def job_key(company, title):
     return f"{company_norm(company)}|{title_norm(title)}"
 
 
+# Dec 11 2026: the same title at two places ("Data Center Site Manager (Wise, VA)" vs "(Tulsa, OK)") used to share
+# one key, so the second posting was treated as a duplicate and never reached the sheet. A job now gets its own
+# key (base key + "@" + place) when BOTH its title tail and its place differ from the stored job's.
+NO_PLACE = {"", "remote", "unitedstates", "usa", "us", "hybrid", "onsite", "multiplelocations", "anywhere"}
+PLACE_TAIL = re.compile(r"[A-Za-z .'-]+,\s*[A-Z]{2}\b")
+
+
+def _tail(title):
+    """The part title_norm drops: after ' - ' / ' | ' or inside the first '('."""
+    parts = re.split(r"\s[-–—|]\s|\(", title or "", maxsplit=1)
+    return parts[1].strip(" )") if len(parts) > 1 else ""
+
+
+def place_norm(location):
+    city = norm((location or "").split(",")[0])
+    return "" if city in NO_PLACE else city
+
+
+def other_place(job, row):
+    """True when a stored row is the same company + title but a different posting location."""
+    ta, tb = _tail(job.get("title")), _tail(row["title"])
+    if not ta or not tb or norm(ta) == norm(tb):
+        return False
+    pa, pb = place_norm(job.get("location")), place_norm(row["location"])
+    if pa and pb:
+        return pa != pb
+    return bool(PLACE_TAIL.search(ta) and PLACE_TAIL.search(tb))     # places only in the titles
+
+
+def place_key(job):
+    return job_key(job["company"], job["title"]) + "@" + (place_norm(job.get("location")) or norm(_tail(job["title"])))
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
     key          TEXT PRIMARY KEY,
@@ -89,15 +122,22 @@ class Registry:
             if row:
                 return row["key"]
         key = job_key(job["company"], job["title"])
-        if self.db.execute("SELECT 1 FROM jobs WHERE key=?", (key,)).fetchone():
+        row = self.db.execute("SELECT key, title, location FROM jobs WHERE key=?", (key,)).fetchone()
+        if row and not other_place(job, row):
             return key
+        if row:                                  # same title, another place: its own job (see other_place)
+            pk = place_key(job)
+            return pk if self.db.execute("SELECT 1 FROM jobs WHERE key=?", (pk,)).fetchone() else None
         # near-duplicate: title ~same AND company the same or one name a shortened form of the other
         # ("Magna5" vs "Magna5 MS LLC", "Vistra Corp." vs "Vistra Energy", "IT Network Engineer" vs "Network Engineer, IT")
         cn = company_norm(job["company"])
         if len(cn) >= 3:
             tn = title_norm(job["title"])
-            for row in self.db.execute("SELECT key FROM jobs WHERE key LIKE ?", (cn[:4] + "%",)):
+            for row in self.db.execute("SELECT key, title, location FROM jobs WHERE key LIKE ?", (cn[:4] + "%",)):
                 other_co, other_t = row["key"].split("|", 1)
+                other_t = other_t.split("@")[0]
+                if other_place(job, row):
+                    continue
                 same_co = other_co == cn or (min(len(other_co), len(cn)) >= 4 and
                                             (other_co.startswith(cn) or cn.startswith(other_co) or
                                              _shared_prefix(other_co, cn) >= 6))
@@ -117,6 +157,9 @@ class Registry:
     def add(self, job, status, reason=""):
         """Remember a brand-new job. Returns its key."""
         key = job_key(job["company"], job["title"])
+        row = self.db.execute("SELECT key, title, location FROM jobs WHERE key=?", (key,)).fetchone()
+        if row and other_place(job, row):
+            key = place_key(job)
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.db.execute(
             "INSERT OR IGNORE INTO jobs (key,title,company,location,url,sources,posted_at,posted_basis,first_seen,"

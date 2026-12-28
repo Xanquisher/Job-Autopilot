@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "apply_agent"))
 import yaml  # noqa: E402
 from workday_apply import llm_answer, rule_answer, best_option  # noqa: E402
 
-HOME = os.path.expanduser(r"~\job_agent")
+HOME = r"C:/Users/<you>\job_agent"
 SHOTS = os.path.join(HOME, "logs", "shots")
 
 PROFILE = yaml.safe_load(open(os.path.join(ROOT, "tools", "jobs_v2", "applicant_profile.yaml"), encoding="utf-8"))
@@ -35,6 +35,7 @@ PR = PROFILE["preferences"]
 VD = PROFILE["voluntary_disclosures"]
 DF = PROFILE["defaults"]
 
+import sponsor_answer  # noqa: E402
 YES, NO = "Yes", "No"
 
 RULES = [
@@ -88,6 +89,8 @@ def best_option(answer, options):
 def answer_for_label(label_text):
     for rx, ans in RULES:
         if re.search(rx, label_text, re.I):
+            if rx == r"sponsor":
+                ans = sponsor_answer.answer(ans, label_text)     # Dec 16: Yes for jobs from H-1B sponsors, else unchanged
             return ans
     return None
 
